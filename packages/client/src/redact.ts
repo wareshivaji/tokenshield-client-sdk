@@ -26,14 +26,30 @@ const SECRET_HEADERS = new Set([
 const SECRET_HEADER_PREFIX = 'x-mcp-';
 
 /**
+ * Workload identity tokens, by the prefix that names their kind. The prefix
+ * says which cloud signed in, not who, so it is kept whole — the first-ten rule
+ * would cut `ts-azure-v1.` mid-word and keep part of the audience.
+ */
+const WORKLOAD_TOKEN_PREFIXES = ['ts-aws-v1.', 'ts-azure-v1.'] as const;
+
+/**
  * `cg-ak-abcd…wxyz` — enough to recognise which key was used, not enough to
  * use it. Short values collapse entirely rather than leaking a usable fragment.
+ *
+ * A workload identity token keeps its kind prefix (`ts-aws-v1.…wxyz`) and a
+ * JWT keeps only `eyJ` (`eyJ…wxyz`): their first ten characters are an
+ * audience or a JWT header, which say nothing useful. Byte-identical to the
+ * engine's `mask_secret`.
  */
 export function maskSecret(raw: string | null | undefined): string {
   if (raw === null || raw === undefined) return '';
   const s = String(raw).trim();
   if (s.length === 0) return '';
   if (s.length <= 12) return '*'.repeat(s.length);
+  for (const prefix of WORKLOAD_TOKEN_PREFIXES) {
+    if (s.startsWith(prefix)) return `${prefix}…${s.slice(-4)}`;
+  }
+  if (s.startsWith('eyJ') && s.split('.').length === 3) return `eyJ…${s.slice(-4)}`;
   return `${s.slice(0, 10)}…${s.slice(-4)}`;
 }
 
@@ -171,7 +187,9 @@ export function summariseCredentialExposure(headers: Record<string, string>): {
   for (const [name, value] of Object.entries(headers)) {
     const lower = name.toLowerCase();
     if (isSecretHeader(lower)) credentialHeaders.push(lower);
-    if (/cg-(ak|mk)-/.test(value ?? '')) leakedVia.push(lower);
+    // A workload identity token counts too: the gateway promises it is never
+    // forwarded upstream, and this is where that is checked.
+    if (/cg-(ak|mk)-|ts-(aws|azure)-v1\./.test(value ?? '')) leakedVia.push(lower);
   }
 
   return {
@@ -184,6 +202,8 @@ export function summariseCredentialExposure(headers: Record<string, string>): {
 /**
  * Last line of defence: strips any known secret that leaked into free text
  * (an echoed request body, a provider error quoting the header, a stack trace).
+ * Then any workload identity token or JWT by shape, known or not: a signed AWS
+ * proof is a live credential for fifteen minutes.
  */
 export function scrubText(text: string, secrets: readonly string[]): string {
   let out = text;
@@ -191,5 +211,18 @@ export function scrubText(text: string, secrets: readonly string[]): string {
     if (typeof secret !== 'string' || secret.length < 8) continue;
     out = out.split(secret).join(maskSecret(secret));
   }
-  return out;
+  return maskTokenShapes(out);
+}
+
+/**
+ * A workload identity token or a JWT, anywhere in free text. The JWT branch
+ * wants `eyJ` on the first TWO segments (a JSON header and a JSON payload), so
+ * ordinary base64 that happens to start `eyJ` is left alone.
+ */
+const TOKEN_SHAPE =
+  /ts-(?:aws|azure)-v1\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+
+/** Masks every workload identity token and JWT in a string, by shape. */
+export function maskTokenShapes(text: string): string {
+  return text.replace(TOKEN_SHAPE, (match) => maskSecret(match));
 }

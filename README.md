@@ -9,8 +9,8 @@ It holds no database. Every exchange lives in an in-memory ring for the life of
 the process. That is deliberate: the lab is an instrument, and an instrument
 that accumulates state starts having opinions.
 
-**What it has found is in [`docs/FINDINGS.md`](docs/FINDINGS.md)** — 25 entries
-(17 `F-`, 8 `LM-`), each with a confidence column, because a four-day-old measurement of a moving
+**What it has found is in [`docs/FINDINGS.md`](docs/FINDINGS.md)** — 26 entries
+(18 `F-`, 8 `LM-`), each with a confidence column, because a four-day-old measurement of a moving
 gateway is a hypothesis and not a fact. Three are P0 and actionable by the
 gateway team today, independent of anything here.
 
@@ -79,7 +79,7 @@ response means lives in Python, exactly once.**
 
 | Part | Repo | What it is |
 |---|---|---|
-| **engine** | `tokenshield-lab-engine` | FastAPI on `127.0.0.1:8801`. Holds the credentials, makes the calls, classifies the verdicts, redacts, serves all 31 endpoints, including the lab's own mock MCP server. |
+| **engine** | `tokenshield-lab-engine` | FastAPI on `127.0.0.1:8801`. Holds the credentials, makes the calls, classifies the verdicts, redacts, serves all 32 endpoints, including the lab's own mock MCP server. |
 | **web** | `tokenshield-client-sdk` | React + Vite on `:5173`. Eight pages. Renders exchanges; computes nothing the engine could compute. |
 | **probe** | `tokenshield-client-sdk` | One 182-line Node CLI. Reads a job on stdin, drives the *real* `openai` npm package, writes one JSON record to stdout. Spawned per call by the engine. |
 
@@ -120,20 +120,20 @@ Nothing here is trusted because it looks right.
 
 ```bash
 npm run parity      # all four checks; needs the engine running for the last one
-npm test            # 9 TypeScript suites, 318 assertions
+npm test            # 10 TypeScript suites, 411 assertions (run `npm run build:client` first)
 npm run typecheck && npm run lint
 ```
 
 and in the engine repo:
 
 ```bash
-python -m pytest engine/ litellm_reference_test.py -q    # 170 tests
+python -m pytest engine/tests -q    # 384 tests
 ```
 
 | Gate | What it holds down |
 |---|---|
 | `sse-parity` | the SSE parser against a recorded byte fixture — deterministic, so byte-exact |
-| `scenario-body-parity` | all 16 scenario bodies, generated rather than transcribed |
+| `scenario-body-parity` | all 20 scenario bodies, generated rather than transcribed |
 | `litellm-fields-parity` | `fields.ts` against LiteLLM's own declaration, in-process. A hand-written table rots silently; this makes it rot loudly. It has already caught 7 missing fields and one invented one. |
 | `compare-parity` | `/api/compare` against a recorded reference, structurally — it drives a real SDK, so ids and timings differ every run |
 
@@ -157,7 +157,7 @@ be.
 
 | File | What it is for |
 |---|---|
-| [`docs/FINDINGS.md`](docs/FINDINGS.md) | **the output.** One ledger, 25 entries, with a confidence column |
+| [`docs/FINDINGS.md`](docs/FINDINGS.md) | **the output.** One ledger, 26 entries, with a confidence column |
 | [`docs/CONVERGENCE.md`](docs/CONVERGENCE.md) | the plan that produced the current shape: 9 phases, decisions D-1..D-9, and a change log kept as the work happened |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | the design in detail, with diagrams |
 | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | what each page is for |

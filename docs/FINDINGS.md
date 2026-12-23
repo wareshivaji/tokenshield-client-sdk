@@ -278,6 +278,13 @@ and monitoring attributes a dependency outage to the gateway.
 
 *Fix:* 503 with `Retry-After`, and set `x-should-retry` explicitly.
 
+**Source re-read 2026-12-23: unchanged for API keys** — a failed key lookup is
+still `500 internal_error` (`internal/auth/middleware.go`). The pattern the fix
+needs now exists beside it, though: an identity-provider outage on the
+workload and federated paths is `503 auth_provider_unavailable`, and an
+unreachable spend store is `503 budget_store_unavailable`. Neither sets
+`Retry-After` or `x-should-retry` either.
+
 ### LM-6 · FIXED — ~~An unrouteable model family returns 500, not a clean 4xx~~
 `src: py` · `conf: FIXED 09-09` · `test_r2_*`
 
@@ -349,12 +356,13 @@ parallel tool calls gets parallel tool calls.
 | F-10 | A `/v1/responses` request missing `input` is told to fix **`messages`** — a field that API does not have | ts | 09-06 |
 | F-11 | `/v1/models` returns the full 53-model catalogue. Whether it filters by the key is **unverified** — LiteLLM's own error text tells clients to call it "to view available models for your key" | ts | 09-06 |
 | F-12 | ~~Chat completions return `id: ""` and `created: 0`~~ — **fixed 09-09**: `id: "chatcmpl-bedrock-1788942498277342916"`, `created: 1788942498` | ts | FIXED 09-09 |
-| LM-5 | A mid-stream error frame is not OpenAI-shaped, so an SDK consuming the stream cannot parse the failure | py | deferred — needs fault injection |
+| LM-5 | A mid-stream error frame is not OpenAI-shaped, so an SDK consuming the stream cannot parse the failure. **Source re-read 12-23: still true** — chat and Responses send `{"error":"stream_error","message":"…"}` (`streaming.go:279`, `streaming_responses.go:283`). The lab no longer misses it: a stream ending on that frame is now a `server-error` verdict, not `ok` | py | deferred — needs fault injection |
 | F-13 | ~~A prompt naming an unentitled server returns **502 on chat but 200 on Responses**~~ — **does not reproduce 09-09**: both surfaces answer 200. The key's server set changed since, so this is "gone", not provably fixed | ts | gone 09-09 |
 | F-14 | `mcp_list_tools` is emitted only when a tool actually ran, so a client cannot discover tools without spending — **confirmed 09-09**, and it is worse on chat: never emitted there at all, only on Responses alongside an `mcp_call` | ts | 09-09 |
 | F-15 | ~~A named `tool_choice` does not restrict the model to that tool~~ — **fixed 09-09**: the named tool was called | ts | FIXED 09-09 |
 | F-16 | `/v1` is not rate limited unless an RPM is explicitly set — **confirmed 09-09**: 40 consecutive `GET /v1/models` all 200, no 429. Weaker than the original probe (40 requests over 41s ≈ 58 RPM, against 100 in 297ms first time) | ts | 09-09 (weak probe) |
 | F-17 | Budget headers round to 2 decimal places, so small spends read as zero — **confirmed 09-09** on a freshly minted `$0.02/day` key: after a real 200 call, `x-key-budget-spend: 0.00` against `x-key-budget-limit: 0.02`. Also new: the budget headers are **absent entirely** on a key with no budget, so a client cannot tell "no budget" from "not supported" | ts | 09-09 |
+| F-18 | An auth failure on `/v1/messages` is answered in the **OpenAI** envelope (`{"error":{"message","type","code"}}`), not Anthropic's `{"type":"error","error":{…}}`: the auth middleware uses `apierror.SendError` on every `/v1` path. The Anthropic SDK raises an `AuthenticationError` with no type and no code. Found by the Anthropic adapter before 09-02 and never written down here; recorded now because the Messages suite asserts it as a landmine (`messages-auth-401`) | ts | source 12-23 — not yet re-measured live |
 
 ---
 
@@ -491,7 +499,8 @@ worth doing here.
 ## Coverage gaps — surfaces nobody tests
 
 Neither repo covers these, so absence of findings here means absence of testing:
-`/v1/messages` (what Claude Code uses — manual plan only, in
-`claude-cli-gateway-testplan.md`), `/v1/completions`, `/v1/batches`, and token
-counting. `/v1/moderations` and `/v1/models` are covered only by this repo;
+`/v1/completions`, `/v1/batches`, and token counting. `/v1/messages` (what
+Claude Code uses) left this list on 2026-12-23: the lab has a Messages surface,
+an Anthropic-SDK compare and a three-scenario suite for it again — but none of
+that has been run against a live gateway yet, so it is coverage, not findings. `/v1/moderations` and `/v1/models` are covered only by this repo;
 `/v1/embeddings`, `/v1/files` and smart routing only by the Python suite.

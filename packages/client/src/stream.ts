@@ -53,7 +53,7 @@ export function readStreamDelta(surfaceId: string, chunk: StreamChunk): string |
     return typeof content === 'string' ? content : undefined;
   }
 
-      if (surfaceId === 'responses') {
+  if (surfaceId === 'responses') {
     if (!isRecord(parsed)) return undefined;
     const type = parsed['type'];
     if (type !== 'response.output_text.delta') return undefined;
@@ -61,6 +61,69 @@ export function readStreamDelta(surfaceId: string, chunk: StreamChunk): string |
     return typeof delta === 'string' ? delta : undefined;
   }
 
+  if (surfaceId === 'messages') {
+    // Anthropic: text arrives in `content_block_delta` frames as a `text_delta`.
+    // Tool input arrives in the same frame type as `input_json_delta`, which is
+    // not text and is deliberately not read here.
+    if (!isRecord(parsed) || parsed['type'] !== 'content_block_delta') return undefined;
+    const delta = parsed['delta'];
+    if (!isRecord(delta) || delta['type'] !== 'text_delta') return undefined;
+    const text = delta['text'];
+    return typeof text === 'string' ? text : undefined;
+  }
+
+  return undefined;
+}
+
+/** A failure the gateway reported inside a stream that had already opened. */
+export interface StreamError {
+  message: string;
+  code?: string;
+  /** The frame that carried it. */
+  seq: number;
+}
+
+/**
+ * The first error frame in a stream, or undefined.
+ *
+ * Once a stream has opened with 200 the status is spent, so the gateway
+ * reports every later failure as a frame: `{"error":"stream_error","message"}`
+ * on chat and Responses, a guardrail block on the model's answer
+ * (`{"error":"guardrail_violation",...}`, under `event: error` on Responses),
+ * and `event: error` with the Anthropic envelope on /v1/messages. Mirrors
+ * `stream_error` in the engine's `classify.py`, which turns the same frame into
+ * the exchange's verdict.
+ */
+export function readStreamError(chunks: readonly StreamChunk[]): StreamError | undefined {
+  for (const chunk of chunks) {
+    const parsed = chunk.parsed;
+    if (!isRecord(parsed)) continue;
+    const err = parsed['error'];
+    if (typeof err === 'string') {
+      const message = parsed['message'];
+      return { message: typeof message === 'string' ? message : err, code: err, seq: chunk.seq };
+    }
+    if (isRecord(err)) {
+      const message = err['message'];
+      const code = err['code'] ?? err['type'];
+      return {
+        message: typeof message === 'string' ? message : 'Stream error',
+        ...(typeof code === 'string' ? { code } : {}),
+        seq: chunk.seq,
+      };
+    }
+    if (parsed['type'] === 'response.failed' || parsed['type'] === 'error' || chunk.event === 'error') {
+      const response = parsed['response'];
+      const failure = isRecord(response) && isRecord(response['error']) ? response['error'] : parsed;
+      const message = failure['message'];
+      const code = failure['code'];
+      return {
+        message: typeof message === 'string' ? message : 'Stream error',
+        ...(typeof code === 'string' ? { code } : {}),
+        seq: chunk.seq,
+      };
+    }
+  }
   return undefined;
 }
 
@@ -220,6 +283,8 @@ export interface StreamAnalysis {
   usage?: UsageSummary;
   sawDone: boolean;
   anomalies: StreamAnomaly[];
+  /** The failure the stream ended on, when it did not end cleanly. */
+  error?: StreamError;
   /**
    * Tools the gateway ran for you mid-stream, paired into one row each.
    *
@@ -279,6 +344,10 @@ export function analyseStream(
   let firstTextMs: number | undefined;
   let finishReason: string | undefined;
   let usage: UsageSummary | undefined;
+  // Messages splits usage across two frames: input tokens on `message_start`
+  // (under `message.usage`), output tokens on `message_delta`. Reading either
+  // alone reports half the bill.
+  let messagesUsage: Record<string, unknown> | undefined;
   let sawDone = false;
 
   for (const chunk of chunks) {
@@ -300,6 +369,16 @@ export function analyseStream(
       if (isRecord(chunk.parsed)) {
         const stop = chunk.parsed['stop_reason'];
         if (typeof stop === 'string' && stop.length > 0) finishReason = stop;
+        // Anthropic puts it inside `message_delta.delta`, not at the top.
+        const delta = chunk.parsed['delta'];
+        const deltaStop = isRecord(delta) ? delta['stop_reason'] : undefined;
+        if (typeof deltaStop === 'string' && deltaStop.length > 0) finishReason = deltaStop;
+
+        if (surfaceId === 'messages') {
+          const message = chunk.parsed['message'];
+          const frameUsage = isRecord(message) ? message['usage'] : chunk.parsed['usage'];
+          if (isRecord(frameUsage)) messagesUsage = { ...(messagesUsage ?? {}), ...frameUsage };
+        }
       }
 
       const chunkUsage = readUsage(chunk.parsed);
@@ -316,7 +395,16 @@ export function analyseStream(
     }
   }
 
+  if (messagesUsage !== undefined) usage = readUsage({ usage: messagesUsage });
+
   // Stream-level findings.
+  const streamError = readStreamError(chunks);
+  if (streamError !== undefined) {
+    anomalies.push({
+      seq: streamError.seq,
+      issue: `stream ended on an error${streamError.code !== undefined ? ` (${streamError.code})` : ''}: ${streamError.message}`,
+    });
+  }
   if (chunks.length > 0 && !sawDone && surfaceId !== 'messages' && surfaceId !== 'responses') {
     anomalies.push({ seq: -1, issue: 'stream ended without a `[DONE]` sentinel' });
   }
@@ -354,6 +442,7 @@ export function analyseStream(
   if (firstTextMs !== undefined) analysis.firstTextMs = firstTextMs;
   if (finishReason !== undefined) analysis.finishReason = finishReason;
   if (usage !== undefined) analysis.usage = usage;
+  if (streamError !== undefined) analysis.error = streamError;
 
   return analysis;
 }

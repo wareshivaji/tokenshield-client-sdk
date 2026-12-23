@@ -1,12 +1,24 @@
+import {
+  Activity,
+  FlaskConical,
+  GitCompareArrows,
+  Landmark,
+  ListChecks,
+  PlugZap,
+  Send,
+  Wrench,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import type { AuthScheme, ExchangeSummary } from '@tokenshield/client';
+import type { AuthScheme } from '@tokenshield/client';
 
-import { api } from './api';
-import type { LabConfigResponse, PreflightResponse } from './api';
+import { api, asError, isCallKey } from './api';
+import type { LabConfigResponse, LabExchangeSummary, PreflightResponse } from './api';
 import { ExchangeLog } from './components/ExchangeLog';
 import { TargetBar } from './components/TargetBar';
-import { Button, Notice } from './components/ui';
+import { Button, Notice, Spinner } from './components/ui';
+import { LabConfigContext } from './labContext';
 import { cn } from './lib/utils';
 import { useModelCatalogue } from './hooks/useModelCatalogue';
 import { Connect } from './pages/Connect';
@@ -18,50 +30,103 @@ import { SdkCompare } from './pages/SdkCompare';
 import { Streaming } from './pages/Streaming';
 import { ToolsMcp } from './pages/ToolsMcp';
 
+interface NavItem {
+  id: string;
+  label: string;
+  /** One line under the name in the sidebar. */
+  blurb: string;
+  icon: LucideIcon;
+}
+
 /**
- * The seven pages, grouped by what you are trying to do rather than listed
+ * The eight pages, grouped by what you are trying to do rather than listed
  * flat. A first-time reader should be able to tell where to start, and what the
- * tool is for, from the sidebar alone.
- *
- * The amber dot marks a page that can reach a provider, so cost is visible
- * before clicking rather than discovered afterwards.
+ * tool is for, from the sidebar alone. What a page is for, in full, is its own
+ * PageGuide.
  */
-const NAV: ReadonlyArray<{
-  section: string;
-  items: Array<{ id: string; label: string; blurb: string; spends: boolean }>;
-}> = [
+const NAV: ReadonlyArray<{ section: string; items: NavItem[] }> = [
   {
     section: 'Set up',
-    items: [{ id: 'connect', label: 'Connect', blurb: 'Can I reach this gateway?', spends: false }],
+    items: [
+      {
+        id: 'connect',
+        label: 'Connect',
+        blurb: 'Is my setup working?',
+        icon: PlugZap,
+      },
+    ],
   },
   {
     section: 'Send',
     items: [
-      { id: 'playground', label: 'Playground', blurb: 'One request, any surface', spends: true },
-      { id: 'streaming', label: 'Streaming', blurb: 'A response over time', spends: true },
-      { id: 'prompts', label: 'Prompt lab', blurb: 'One prompt, both surfaces', spends: true },
-      { id: 'sdk-compare', label: 'SDK compare', blurb: 'What a real SDK reports', spends: true },
+      {
+        id: 'playground',
+        label: 'Playground',
+        blurb: 'Send one request',
+        icon: Send,
+      },
+      {
+        id: 'streaming',
+        label: 'Streaming',
+        blurb: 'Watch a reply arrive',
+        icon: Activity,
+      },
+      {
+        id: 'prompts',
+        label: 'Prompt lab',
+        blurb: 'One prompt, every API',
+        icon: FlaskConical,
+      },
+      {
+        id: 'sdk-compare',
+        label: 'SDK compare',
+        blurb: 'What a real SDK sees',
+        icon: GitCompareArrows,
+      },
     ],
   },
   {
     section: 'Govern',
     items: [
-      { id: 'governance', label: 'Governance', blurb: 'Mint keys, trip the gates', spends: true },
-      { id: 'tools', label: 'Tools & MCP', blurb: 'Tool loops, MCP entitlement', spends: true },
+      {
+        id: 'governance',
+        label: 'Governance',
+        blurb: 'Do my key limits work?',
+        icon: Landmark,
+      },
+      {
+        id: 'tools',
+        label: 'Tools & MCP',
+        blurb: 'Tool calls and MCP servers',
+        icon: Wrench,
+      },
     ],
   },
   {
     section: 'Verify',
     items: [
-      { id: 'scenarios', label: 'Scenarios', blurb: 'Suites, compare, reports', spends: true },
+      {
+        id: 'scenarios',
+        label: 'Scenarios',
+        blurb: 'Run many checks at once',
+        icon: ListChecks,
+      },
     ],
   },
 ];
 
+const PAGES = NAV.flatMap((group) => group.items);
+
+/** The page named in the URL (`#/playground`), so a refresh stays where it was. */
+function pageFromHash(): string {
+  const id = window.location.hash.replace(/^#\/?/, '');
+  return PAGES.some((p) => p.id === id) ? id : 'connect';
+}
+
 export function App() {
   const [config, setConfig] = useState<LabConfigResponse | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
-  const [page, setPage] = useState('connect');
+  const [page, setPage] = useState(pageFromHash);
   const [logOpen, setLogOpen] = useState(false);
 
   const [profileId, setProfileId] = useState('');
@@ -70,11 +135,19 @@ export function App() {
 
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<PreflightResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
 
-  const [runs, setRuns] = useState<ExchangeSummary[]>([]);
+  const [runs, setRuns] = useState<LabExchangeSummary[]>([]);
   const [runsTotal, setRunsTotal] = useState(0);
   const [runsCapacity, setRunsCapacity] = useState(0);
+
+  // The sidebar links only change the hash; this is what changes the page, so
+  // the browser's back button works the same way.
+  useEffect(() => {
+    const onHashChange = (): void => setPage(pageFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const target = useMemo(() => ({ profileId, keyAlias, scheme }), [profileId, keyAlias, scheme]);
   const catalogue = useModelCatalogue(target);
@@ -89,9 +162,7 @@ export function App() {
         setRunsCapacity(cfg.historyLimit);
       })
       .catch((err: unknown) => {
-        setBootError(
-          err instanceof Error ? `${err.message} — is the lab server running?` : String(err),
-        );
+        setBootError(asError(err).message);
       });
   }, []);
 
@@ -142,7 +213,7 @@ export function App() {
     api
       .preflight({ profileId, keyAlias, scheme })
       .then((res) => setResult(res))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .catch((err: unknown) => setError(asError(err)))
       .finally(() => {
         setRunning(false);
         refreshRuns();
@@ -152,167 +223,204 @@ export function App() {
   if (bootError !== null) {
     return (
       <div className="flex h-full items-center justify-center p-8">
-        <div className="max-w-lg rounded-lg border border-rose-900/60 bg-rose-950/20 p-6">
-          <h1 className="text-sm font-semibold text-rose-200">Lab server unreachable</h1>
-          <p className="mt-2 text-sm text-rose-300/80">{bootError}</p>
-          <pre className="mono mt-3 rounded bg-zinc-950 p-2 text-xs text-zinc-400">npm run dev</pre>
+        <div className="w-full max-w-lg space-y-4">
+          <Notice tone="fail" title="The lab engine is not answering">
+            <p>{bootError}</p>
+            <p className="text-muted-foreground">
+              Start it in the tokenshield-lab-engine repo, then reload this page:
+            </p>
+          </Notice>
+          <pre className="mono overflow-x-auto rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground">
+            python -m uvicorn engine.app:app --host 127.0.0.1 --port 8801
+          </pre>
+          <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
+            Reload
+          </Button>
         </div>
       </div>
     );
   }
 
   if (config === null) {
-    return <div className="p-8 text-sm text-zinc-500">Loading lab configuration…</div>;
+    return (
+      <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+        <Spinner />
+        Loading lab configuration…
+      </div>
+    );
   }
 
-  const hasApiKey = config.keys.some((k) => k.kind === 'api');
+  const hasCallKey = config.keys.some(isCallKey);
   const pageProps = { profileId, keyAlias, scheme, onRecorded: refreshRuns };
+  const current = PAGES.find((p) => p.id === page) ?? PAGES[0]!;
 
   return (
-    <div className="flex h-full">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
-        <div className="border-b border-zinc-800 px-4 py-4">
-          <div className="text-sm font-semibold text-zinc-100">TokenShield Lab</div>
-          <div className="mt-0.5 text-[11px] text-zinc-600">be the customer, see everything</div>
-        </div>
-
-        <nav className="flex-1 overflow-auto p-2">
-          {NAV.map((group) => (
-            <div key={group.section} className="mb-3">
-              <div className="px-3 pb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-600">
-                {group.section}
-              </div>
-              {group.items.map((item) => {
-                const active = item.id === page;
-                return (
-                  <Button
-                    key={item.id}
-                    type="button"
-                    variant="ghost"
-                    onClick={() => setPage(item.id)}
-                    aria-current={active ? 'page' : undefined}
-                    className={cn(
-                      'h-auto w-full flex-col items-start gap-0 px-3 py-1.5 text-left font-normal',
-                      // `hover:bg-secondary` repeated so hovering the CURRENT page
-                      // does not dim it - ghost's hover is secondary/60, which is
-                      // lighter than the active fill and read as losing selection.
-                      active && 'bg-secondary hover:bg-secondary',
-                    )}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <span
-                        className={cn('text-sm', active ? 'text-foreground' : 'text-foreground/70')}
-                      >
-                        {item.label}
-                      </span>
-                      {item.spends && (
-                        <span
-                          className="size-1.5 rounded-full bg-warn-foreground/70"
-                          title="This page can reach a provider — real tokens"
-                        />
-                      )}
-                    </span>
-                    <span className="text-[10px] leading-tight text-muted-foreground">
-                      {item.blurb}
-                    </span>
-                  </Button>
-                );
-              })}
+    <LabConfigContext.Provider value={config}>
+      <div className="flex h-full">
+        <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
+          <div className="flex items-center gap-3 border-b border-border px-4 py-5">
+            {/* Also the favicon, so the mark is drawn in one place. */}
+            <img src="/logo.svg" alt="" className="size-12 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xl leading-tight font-medium text-foreground">TokenShield</div>
+              <div className="text-sm text-muted-foreground">Lab</div>
             </div>
-          ))}
-        </nav>
-
-        <div className="border-t border-zinc-800 p-3 text-[10px] leading-relaxed text-zinc-600">
-          <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500/70 align-middle" />
-          can spend · no database, history is in memory
-        </div>
-      </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TargetBar
-          profiles={config.profiles}
-          keys={config.keys}
-          profileId={profileId}
-          keyAlias={keyAlias}
-          scheme={scheme}
-          onProfile={setProfileId}
-          onKey={setKeyAlias}
-          onScheme={setScheme}
-          logCount={runsTotal}
-          logOpen={logOpen}
-          onToggleLog={() => setLogOpen((o) => !o)}
-        />
-
-        <main className="min-h-0 flex-1 space-y-5 overflow-auto p-6">
-          {!hasApiKey && (
-            <Notice tone="warn" title="No API key configured">
-              <p>
-                Nothing here can talk to a gateway yet. Add a key on <strong>Connect</strong> with{' '}
-                <span className="mono">+ add</span>, or put{' '}
-                <span className="mono">TSLAB_KEY_&lt;ALIAS&gt;=cg-ak-…</span> in{' '}
-                <span className="mono">.env.local</span> and restart the backend.
-              </p>
-            </Notice>
-          )}
-          {hasApiKey && keyAlias === null && (
-            <Notice tone="info" title="No key selected">
-              <p>Pick one in the bar above — the gateway will refuse everything until you do.</p>
-            </Notice>
-          )}
-
-          {page === 'playground' ? (
-            <Playground {...pageProps} catalogue={catalogue} />
-          ) : page === 'streaming' ? (
-            <Streaming {...pageProps} catalogue={catalogue} />
-          ) : page === 'sdk-compare' ? (
-            <SdkCompare {...pageProps} catalogue={catalogue} />
-          ) : page === 'prompts' ? (
-            <PromptLab {...pageProps} catalogue={catalogue} />
-          ) : page === 'scenarios' ? (
-            <Scenarios {...pageProps} config={config} catalogue={catalogue} />
-          ) : page === 'tools' ? (
-            <ToolsMcp {...pageProps} catalogue={catalogue} />
-          ) : page === 'governance' ? (
-            <Governance
-              {...pageProps}
-              keys={config.keys}
-              onTargetsChanged={refreshConfig}
-              onKey={setKeyAlias}
-            />
-          ) : (
-            <Connect
-              config={config}
-              profileId={profileId}
-              keyAlias={keyAlias}
-              scheme={scheme}
-              onProfile={setProfileId}
-              onKey={setKeyAlias}
-              onScheme={setScheme}
-              onTargetsChanged={refreshConfig}
-              onRun={runPreflight}
-              running={running}
-              result={result}
-              error={error}
-            />
-          )}
-        </main>
-
-        {/*
-          The log is a drawer, not a page section. It used to sit at the bottom
-          of every page, always open, pushing the actual work down the screen —
-          and it is reference material you consult, not content you read.
-        */}
-        {logOpen && (
-          <div className="max-h-[45vh] shrink-0 overflow-auto border-t border-zinc-800 bg-zinc-950/60 p-4">
-            <ExchangeLog
-              runs={runs}
-              total={runsTotal}
-              capacity={runsCapacity}
-              onRefresh={refreshRuns}
-            />
           </div>
-        )}
+
+          <nav aria-label="Pages" className="flex-1 overflow-auto px-2 py-3">
+            {NAV.map((group) => (
+              <div key={group.section} className="mb-4">
+                <div className="px-3 pb-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                  {group.section}
+                </div>
+                <ul className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const active = item.id === page;
+                    const Icon = item.icon;
+                    return (
+                      <li key={item.id}>
+                        <Button
+                          asChild
+                          variant="ghost"
+                          className={cn(
+                            'relative h-auto w-full items-start justify-start gap-2.5 px-3 py-2 text-left font-normal',
+                            // `hover:bg-secondary` repeated so hovering the CURRENT page
+                            // does not dim it - ghost's hover is secondary/60, which is
+                            // lighter than the active fill and read as losing selection.
+                            active && 'bg-secondary hover:bg-secondary',
+                          )}
+                        >
+                          <a href={`#/${item.id}`} aria-current={active ? 'page' : undefined}>
+                            {active && (
+                              <span
+                                aria-hidden
+                                className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary"
+                              />
+                            )}
+                            <Icon
+                              aria-hidden
+                              className={cn(
+                                'mt-0.5 size-4',
+                                active ? 'text-info-foreground' : 'text-muted-foreground',
+                              )}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm text-foreground">{item.label}</span>
+                              <span className="block text-xs leading-tight text-muted-foreground">
+                                {item.blurb}
+                              </span>
+                            </span>
+                          </a>
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </nav>
+
+          <p className="border-t border-border px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+            History is kept in memory and clears when the engine restarts.
+          </p>
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <TargetBar
+            profiles={config.profiles}
+            keys={config.keys}
+            profileId={profileId}
+            keyAlias={keyAlias}
+            scheme={scheme}
+            onProfile={setProfileId}
+            onKey={setKeyAlias}
+            onScheme={setScheme}
+            logCount={runsTotal}
+            logOpen={logOpen}
+            onToggleLog={() => setLogOpen((o) => !o)}
+          />
+
+          {/* Keyed by page, so each one opens at the top rather than at the
+              last page's scroll position. */}
+          <main key={page} className="min-h-0 flex-1 overflow-auto">
+            <div className="mx-auto w-full max-w-[1680px] space-y-5 px-6 py-6">
+              {/* The description under the title is each page's PageGuide. */}
+              <h1 className="mb-2 text-2xl font-medium text-foreground">{current.label}</h1>
+
+              {!hasCallKey && (
+                <Notice tone="warn" title="No credential configured">
+                  <p>
+                    Nothing here can talk to a gateway yet. Add a key on <strong>Connect</strong>,
+                    or put <span className="mono">TSLAB_KEY_&lt;ALIAS&gt;=cg-ak-…</span> (an API
+                    key) or <span className="mono">TSLAB_WIF_&lt;ALIAS&gt;=…</span> (a workload
+                    identity) in <span className="mono">.env.local</span> and restart the engine.
+                  </p>
+                </Notice>
+              )}
+              {hasCallKey && keyAlias === null && (
+                <Notice tone="info" title="No credential selected">
+                  <p>
+                    Pick one in the bar above — the gateway will refuse everything until you do.
+                  </p>
+                </Notice>
+              )}
+
+              {page === 'playground' ? (
+                <Playground {...pageProps} catalogue={catalogue} />
+              ) : page === 'streaming' ? (
+                <Streaming {...pageProps} catalogue={catalogue} />
+              ) : page === 'sdk-compare' ? (
+                <SdkCompare {...pageProps} catalogue={catalogue} />
+              ) : page === 'prompts' ? (
+                <PromptLab {...pageProps} catalogue={catalogue} />
+              ) : page === 'scenarios' ? (
+                <Scenarios {...pageProps} config={config} catalogue={catalogue} />
+              ) : page === 'tools' ? (
+                <ToolsMcp {...pageProps} catalogue={catalogue} />
+              ) : page === 'governance' ? (
+                <Governance
+                  {...pageProps}
+                  catalogue={catalogue}
+                  keys={config.keys}
+                  onTargetsChanged={refreshConfig}
+                  onKey={setKeyAlias}
+                />
+              ) : (
+                <Connect
+                  config={config}
+                  profileId={profileId}
+                  keyAlias={keyAlias}
+                  scheme={scheme}
+                  onProfile={setProfileId}
+                  onKey={setKeyAlias}
+                  onScheme={setScheme}
+                  onTargetsChanged={refreshConfig}
+                  onRun={runPreflight}
+                  running={running}
+                  result={result}
+                  error={error}
+                />
+              )}
+            </div>
+          </main>
+
+          {/*
+            The log is a drawer, not a page section. It used to sit at the bottom
+            of every page, always open, pushing the actual work down the screen —
+            and it is reference material you consult, not content you read.
+          */}
+          {logOpen && (
+            <div className="max-h-[45vh] shrink-0 overflow-auto border-t border-border bg-sidebar p-4 animate-in fade-in-0 slide-in-from-bottom-2">
+              <ExchangeLog
+                runs={runs}
+                total={runsTotal}
+                capacity={runsCapacity}
+                onRefresh={refreshRuns}
+              />
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </LabConfigContext.Provider>
   );
 }

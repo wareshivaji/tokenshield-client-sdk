@@ -1,12 +1,37 @@
+import { CircleCheck, Play, Plus, Trash, X } from 'lucide-react';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 
-import type { KeyKind, LabKeyRef, LabProfile } from '@tokenshield/client';
+import type { KeyKind } from '@tokenshield/client';
 
-import { api } from '../api';
-import { Button, Card, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui';
+import { api, asError, isCallKey, wifProviderLabel } from '../api';
+import type { LabKey, LabTargetProfile } from '../api';
+import { cn } from '../lib/utils';
+import {
+  Button,
+  Card,
+  Chip,
+  ErrorNotice,
+  Field,
+  IconButton,
+  Input,
+  Notice,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Spinner,
+} from './ui';
 
-const inputClass =
-  'w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-600 focus:ring-1 focus:ring-sky-600/40';
+type NewKeyKind = KeyKind | 'wif';
+
+const SECRET_PLACEHOLDER: Record<NewKeyKind, string> = {
+  api: 'cg-ak-…',
+  wif: 'Paste the raw token — ts-aws-v1.…, ts-azure-v1.… or a JWT',
+  management: 'cg-mk-…',
+  admin: 'Admin key',
+};
 
 /**
  * Target *management* — adding and removing gateways and keys.
@@ -14,7 +39,8 @@ const inputClass =
  * Deliberately not a selector. Selection moved to the bar at the top of every
  * page, and leaving a second copy of the same three controls here meant one
  * screen with two ways to change the same thing and no hint which one mattered.
- * This is the inventory; the bar is the switch.
+ * This is the inventory; the bar is the switch. Clicking a row still selects
+ * it, because that is what a reader expects a row to do.
  */
 export function TargetPicker({
   profiles,
@@ -28,8 +54,8 @@ export function TargetPicker({
   running,
   runError,
 }: {
-  profiles: LabProfile[];
-  keys: LabKeyRef[];
+  profiles: LabTargetProfile[];
+  keys: LabKey[];
   activeProfileId: string;
   activeKeyAlias: string | null;
   onTargetsChanged: () => void;
@@ -37,18 +63,18 @@ export function TargetPicker({
   onKey: (alias: string) => void;
   onRun: () => void;
   running: boolean;
-  runError: string | null;
+  runError: Error | null;
 }) {
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileLabel, setProfileLabel] = useState('');
   const [profileUrl, setProfileUrl] = useState('');
-  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<Error | null>(null);
 
   const [addingKey, setAddingKey] = useState(false);
   const [keyAliasInput, setKeyAliasInput] = useState('');
   const [keySecret, setKeySecret] = useState('');
-  const [keyKind, setKeyKind] = useState<KeyKind>('api');
-  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyKind, setKeyKind] = useState<NewKeyKind>('api');
+  const [keyError, setKeyError] = useState<Error | null>(null);
   const [keyNotice, setKeyNotice] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
@@ -64,7 +90,7 @@ export function TargetPicker({
       onTargetsChanged();
       onProfile(created.id);
     } catch (err) {
-      setProfileError(err instanceof Error ? err.message : String(err));
+      setProfileError(asError(err));
     } finally {
       setBusy(false);
     }
@@ -82,10 +108,10 @@ export function TargetPicker({
       setKeyAliasInput('');
       setAddingKey(false);
       onTargetsChanged();
-      if (created.kind === 'api') onKey(created.alias);
+      if (isCallKey(created)) onKey(created.alias);
       if (created.warning !== undefined) setKeyNotice(created.warning);
     } catch (err) {
-      setKeyError(err instanceof Error ? err.message : String(err));
+      setKeyError(asError(err));
     } finally {
       setBusy(false);
     }
@@ -99,246 +125,387 @@ export function TargetPicker({
       else await api.removeKey(id);
       onTargetsChanged();
     } catch (err) {
-      setErr(err instanceof Error ? err.message : String(err));
+      setErr(asError(err));
     }
   }
 
   const apiKeys = keys.filter((k) => k.kind === 'api');
-  const otherKeys = keys.filter((k) => k.kind !== 'api');
+  const wifKeys = keys.filter((k) => k.kind === 'wif');
+  const otherKeys = keys.filter((k) => !isCallKey(k));
 
   return (
     <Card
-      title="Targets"
-      subtitle="Everything this lab can point at. Switch between them in the bar above; add and remove them here."
+      title="Gateways and credentials"
+      subtitle="Click one to use it. Every page sends to the pair selected here, which the bar at the top always shows."
       right={
         <Button type="button" onClick={onRun} disabled={running} size="sm">
+          {running ? <Spinner /> : <Play />}
           {running ? 'Running preflight…' : 'Run preflight'}
         </Button>
       }
     >
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid gap-6 lg:grid-cols-2">
         {/* ── Gateways ── */}
-        <section>
-          <div className="mb-2 flex items-baseline justify-between">
-            <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">Gateways</h3>
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => {
-                setAddingProfile(!addingProfile);
-                setProfileError(null);
-              }}
-              className="text-[11px]"
-            >
-              {addingProfile ? 'cancel' : '+ add gateway'}
-            </Button>
-          </div>
+        <section className="min-w-0">
+          <ListHeader
+            title="Gateways"
+            open={addingProfile}
+            addLabel="Add gateway"
+            onToggle={() => {
+              setAddingProfile(!addingProfile);
+              setProfileError(null);
+            }}
+          />
 
           {addingProfile && (
-            <div className="mb-2 space-y-2 rounded-md border border-sky-900/50 bg-sky-950/10 p-2">
-              <input
-                className={inputClass}
-                placeholder="Label — e.g. Staging"
-                value={profileLabel}
-                onChange={(e) => setProfileLabel(e.target.value)}
-              />
-              <input
-                className={`mono ${inputClass}`}
-                placeholder="https://gateway.example.com"
-                value={profileUrl}
-                onChange={(e) => setProfileUrl(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void submitProfile();
-                }}
-              />
+            <div className="mb-3 space-y-3 rounded-md border border-border bg-background/40 p-3 animate-in fade-in-0">
+              <Field label="Label" htmlFor="new-profile-label">
+                <Input
+                  id="new-profile-label"
+                  placeholder="Staging"
+                  value={profileLabel}
+                  onChange={(e) => setProfileLabel(e.target.value)}
+                />
+              </Field>
+              <Field label="Base URL" htmlFor="new-profile-url">
+                <Input
+                  id="new-profile-url"
+                  className="mono"
+                  placeholder="https://gateway.example.com"
+                  value={profileUrl}
+                  onChange={(e) => setProfileUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void submitProfile();
+                  }}
+                />
+              </Field>
               <Button
                 type="button"
-                variant="outline"
                 size="sm"
                 disabled={busy || profileUrl.trim().length === 0}
                 onClick={() => void submitProfile()}
-                className="w-full border-primary/50 text-primary hover:bg-primary/15"
               >
                 Add gateway
               </Button>
             </div>
           )}
 
-          <ul className="space-y-1">
+          <ul className="space-y-1.5">
             {profiles.map((p) => (
-              <li
+              <TargetRow
                 key={p.id}
-                className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
-                  p.id === activeProfileId
-                    ? 'border-sky-800/70 bg-sky-950/20'
-                    : 'border-zinc-800 bg-zinc-950/40'
-                }`}
-              >
-                {/* A bare click REGION filling the row, not a control with
-                    chrome — Button's height and padding would break the row.
-                    The global *:focus-visible rule gives it a ring. */}
-                <button
-                  type="button"
-                  onClick={() => onProfile(p.id)}
-                  className="min-w-0 flex-1 rounded text-left"
-                >
-                  <span className="text-zinc-200">{p.label}</span>
-                  <span className="mono ml-2 truncate text-[10px] text-zinc-600">{p.baseUrl}</span>
-                </button>
-                {p.source === 'session' ? (
-                  <>
-                    <span className="rounded bg-amber-500/10 px-1 text-[10px] text-amber-300">
-                      session
-                    </span>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      onClick={() => void remove('profile', p.id)}
-                      className="text-[10px] text-destructive-foreground/70 hover:text-destructive-foreground"
-                    >
-                      remove
-                    </Button>
-                  </>
-                ) : (
-                  <span className="text-[10px] text-zinc-700">.env.local</span>
-                )}
-              </li>
+                active={p.id === activeProfileId}
+                onSelect={() => onProfile(p.id)}
+                name={p.label}
+                detail={p.baseUrl}
+                chips={
+                  p.usageLookup === true ? (
+                    <Chip tone="info" title="The engine can read this gateway's usage records">
+                      usage lookup
+                    </Chip>
+                  ) : undefined
+                }
+                source={p.source}
+                onRemove={() => void remove('profile', p.id)}
+              />
             ))}
           </ul>
-          {profileError !== null && <p className="mt-1.5 text-xs text-rose-400">{profileError}</p>}
+          <ErrorNotice error={profileError} compact className="mt-2" />
         </section>
 
-        {/* ── Keys ── */}
-        <section>
-          <div className="mb-2 flex items-baseline justify-between">
-            <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-              Credentials
-            </h3>
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              onClick={() => {
-                setAddingKey(!addingKey);
-                setKeyError(null);
-                setKeySecret('');
-              }}
-              className="text-[11px]"
-            >
-              {addingKey ? 'cancel' : '+ add key'}
-            </Button>
-          </div>
+        {/* ── Credentials ── */}
+        <section className="min-w-0">
+          <ListHeader
+            title="Credentials"
+            open={addingKey}
+            addLabel="Add credential"
+            onToggle={() => {
+              setAddingKey(!addingKey);
+              setKeyError(null);
+              setKeySecret('');
+            }}
+          />
 
           {addingKey && (
-            <div className="mb-2 space-y-2 rounded-md border border-sky-900/50 bg-sky-950/10 p-2">
-              <input
-                className={inputClass}
-                placeholder="Alias — e.g. STAGING_BEDROCK"
-                value={keyAliasInput}
-                onChange={(e) => setKeyAliasInput(e.target.value)}
-              />
-              <input
-                className={`mono ${inputClass}`}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="cg-ak-…"
-                value={keySecret}
-                onChange={(e) => setKeySecret(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void submitKey();
-                }}
-              />
-              <Select value={keyKind} onValueChange={(v) => setKeyKind(v as KeyKind)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="api">api key (cg-ak-)</SelectItem>
-                  <SelectItem value="management">management key (cg-mk-)</SelectItem>
-                  <SelectItem value="admin">admin key</SelectItem>
-                </SelectContent>
-              </Select>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={
-                  busy || keySecret.trim().length === 0 || keyAliasInput.trim().length === 0
+            <div className="mb-3 space-y-3 rounded-md border border-border bg-background/40 p-3 animate-in fade-in-0">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Alias" htmlFor="new-key-alias">
+                  <Input
+                    id="new-key-alias"
+                    className="mono"
+                    placeholder="STAGING_BEDROCK"
+                    value={keyAliasInput}
+                    onChange={(e) => setKeyAliasInput(e.target.value)}
+                  />
+                </Field>
+                <Field label="Kind">
+                  <Select value={keyKind} onValueChange={(v) => setKeyKind(v as NewKeyKind)}>
+                    <SelectTrigger aria-label="Credential kind">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="api">API key (cg-ak-)</SelectItem>
+                      <SelectItem value="wif">Workload identity token</SelectItem>
+                      <SelectItem value="management">Management key (cg-mk-)</SelectItem>
+                      <SelectItem value="admin">Admin key</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+              <Field
+                label={keyKind === 'wif' ? 'Token' : 'Secret'}
+                htmlFor="new-key-secret"
+                hint={
+                  keyKind === 'wif' ? (
+                    <>
+                      Sent as it is until it expires — then calls answer 401. For a token the engine
+                      builds fresh on every call, add{' '}
+                      <span className="mono">
+                        TSLAB_WIF_&lt;ALIAS&gt;=aws|&lt;audience&gt;|&lt;profile&gt;|&lt;region&gt;
+                      </span>{' '}
+                      (or <span className="mono">gcp</span> / <span className="mono">azure</span>)
+                      to <span className="mono">.env.local</span> instead.
+                    </>
+                  ) : undefined
                 }
-                onClick={() => void submitKey()}
-                className="w-full border-primary/50 text-primary hover:bg-primary/15"
               >
-                Add key
-              </Button>
-              <p className="text-[11px] leading-relaxed text-zinc-600">
-                Held in the backend&rsquo;s memory only — never written to .env.local, never sent
-                back to this page, gone when the server restarts.
-              </p>
+                <Input
+                  id="new-key-secret"
+                  className="mono"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={SECRET_PLACEHOLDER[keyKind]}
+                  value={keySecret}
+                  onChange={(e) => setKeySecret(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void submitKey();
+                  }}
+                />
+              </Field>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    busy || keySecret.trim().length === 0 || keyAliasInput.trim().length === 0
+                  }
+                  onClick={() => void submitKey()}
+                >
+                  {keyKind === 'wif' ? 'Add token' : 'Add key'}
+                </Button>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Held in the engine&rsquo;s memory only — never written to .env.local, never sent
+                  back to this page, gone when it restarts.
+                </p>
+              </div>
             </div>
           )}
 
-          <ul className="space-y-1">
-            {[...apiKeys, ...otherKeys].map((k) => (
-              <li
-                key={k.alias}
-                className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
-                  k.alias === activeKeyAlias
-                    ? 'border-sky-800/70 bg-sky-950/20'
-                    : 'border-zinc-800 bg-zinc-950/40'
-                }`}
-              >
-                {/* Bare row region — see the note on the gateway list. */}
-                <button
-                  type="button"
-                  disabled={k.kind !== 'api'}
-                  onClick={() => onKey(k.alias)}
-                  className="min-w-0 flex-1 rounded text-left disabled:cursor-default"
-                >
-                  <span className="text-zinc-200">{k.alias}</span>
-                  <span className="mono ml-2 text-[10px] text-zinc-600">{k.masked}</span>
-                </button>
-                {k.kind !== 'api' && (
-                  <span className="rounded bg-violet-500/10 px-1 text-[10px] text-violet-300">
-                    {k.kind}
-                  </span>
-                )}
-                {k.source === 'session' ? (
-                  <>
-                    <span className="rounded bg-amber-500/10 px-1 text-[10px] text-amber-300">
-                      session
-                    </span>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      onClick={() => void remove('key', k.alias)}
-                      className="text-[10px] text-destructive-foreground/70 hover:text-destructive-foreground"
-                    >
-                      remove
-                    </Button>
-                  </>
-                ) : (
-                  <span className="text-[10px] text-zinc-700">.env.local</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {keyError !== null && <p className="mt-1.5 text-xs text-rose-400">{keyError}</p>}
-          {keyNotice !== null && <p className="mt-1.5 text-xs text-amber-400">{keyNotice}</p>}
+          <div className="space-y-4">
+            <KeyGroup title="API keys" empty="No API keys yet.">
+              {apiKeys.map((k) => (
+                <TargetRow
+                  key={k.alias}
+                  active={k.alias === activeKeyAlias}
+                  onSelect={() => onKey(k.alias)}
+                  name={k.alias}
+                  detail={k.masked}
+                  source={k.source}
+                  onRemove={() => void remove('key', k.alias)}
+                />
+              ))}
+            </KeyGroup>
+
+            {wifKeys.length > 0 && (
+              <KeyGroup title="Workload identity">
+                {wifKeys.map((k) => (
+                  <TargetRow
+                    key={k.alias}
+                    active={k.alias === activeKeyAlias}
+                    onSelect={() => onKey(k.alias)}
+                    name={k.alias}
+                    detail={
+                      [
+                        k.wif?.audience !== null && k.wif?.audience !== undefined
+                          ? `aud ${k.wif.audience}`
+                          : null,
+                        k.wif?.subject !== null && k.wif?.subject !== undefined
+                          ? `sub ${k.wif.subject}`
+                          : null,
+                      ]
+                        .filter((x) => x !== null)
+                        .join(' · ') || k.masked
+                    }
+                    chips={<Chip tone="info">{wifProviderLabel(k.wif?.provider)}</Chip>}
+                    source={k.source}
+                    onRemove={() => void remove('key', k.alias)}
+                  />
+                ))}
+              </KeyGroup>
+            )}
+
+            {otherKeys.length > 0 && (
+              <KeyGroup title="Management and admin keys">
+                {otherKeys.map((k) => (
+                  <TargetRow
+                    key={k.alias}
+                    name={k.alias}
+                    detail={k.masked}
+                    chips={<Chip tone="alt">{k.kind}</Chip>}
+                    source={k.source}
+                    onRemove={() => void remove('key', k.alias)}
+                  />
+                ))}
+              </KeyGroup>
+            )}
+          </div>
+
+          <ErrorNotice error={keyError} compact className="mt-2" />
+          {keyNotice !== null && (
+            <Notice tone="warn" compact className="mt-2">
+              {keyNotice}
+            </Notice>
+          )}
         </section>
       </div>
 
-      <p className="mt-4 text-xs text-zinc-600">
+      <p className="mt-5 border-t border-border pt-3 text-xs text-muted-foreground">
         Preflight runs six checks against the selected target. No provider call, costs nothing.
       </p>
-      {runError !== null && (
-        <p className="mt-3 rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-sm text-rose-300">
-          {runError}
-        </p>
-      )}
+      <ErrorNotice error={runError} title="Preflight failed" className="mt-3" />
     </Card>
+  );
+}
+
+function ListHeader({
+  title,
+  open,
+  addLabel,
+  onToggle,
+}: {
+  title: string;
+  open: boolean;
+  addLabel: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="mb-2 flex items-center justify-between">
+      <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+        {title}
+      </h3>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground"
+      >
+        {open ? <X /> : <Plus />}
+        {open ? 'Cancel' : addLabel}
+      </Button>
+    </div>
+  );
+}
+
+function KeyGroup({
+  title,
+  empty,
+  children,
+}: {
+  title: string;
+  empty?: string;
+  children: ReactNode[];
+}) {
+  return (
+    <div>
+      <div className="mb-1.5 text-xs text-muted-foreground">{title}</div>
+      {children.length === 0 ? (
+        <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+          {empty}
+        </p>
+      ) : (
+        <ul className="space-y-1.5">{children}</ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One gateway or credential. A row that can be selected shows a radio-style
+ * mark; one that cannot (a management key signs nothing on /v1) shows none, so
+ * "can't pick it" does not look like "not picked".
+ */
+function TargetRow({
+  active = false,
+  onSelect,
+  name,
+  detail,
+  chips,
+  source,
+  onRemove,
+}: {
+  active?: boolean;
+  onSelect?: () => void;
+  name: string;
+  detail: string;
+  chips?: ReactNode;
+  source: 'file' | 'session';
+  onRemove: () => void;
+}) {
+  const body = (
+    <span className="min-w-0 flex-1">
+      <span className="block truncate text-sm text-foreground">{name}</span>
+      <span className="mono block truncate text-2xs text-muted-foreground" title={detail}>
+        {detail}
+      </span>
+    </span>
+  );
+  return (
+    <li
+      className={cn(
+        'flex items-center gap-2 rounded-md border px-3 py-2 transition-colors',
+        active ? 'border-primary/50 bg-primary/10' : 'border-border bg-background/40',
+        onSelect !== undefined && !active && 'hover:border-ring/40',
+      )}
+    >
+      {onSelect !== undefined ? (
+        // A bare click region filling the row, not a control with chrome —
+        // Button's height and padding would break the row. The global
+        // *:focus-visible rule gives it a ring.
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-pressed={active}
+          className="flex min-w-0 flex-1 items-center gap-2.5 rounded text-left"
+        >
+          {active ? (
+            <CircleCheck aria-hidden className="size-4 shrink-0 text-info-foreground" />
+          ) : (
+            <span aria-hidden className="size-4 shrink-0 rounded-full border border-input" />
+          )}
+          {body}
+        </button>
+      ) : (
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-[26px]">{body}</span>
+      )}
+      {chips}
+      {source === 'session' ? (
+        <>
+          <Chip
+            tone="warn"
+            title="Entered in the console. Lives in the engine's memory and is gone when it restarts."
+          >
+            session
+          </Chip>
+          <IconButton label={`Remove ${name}`} side="left" onClick={onRemove}>
+            <Trash />
+          </IconButton>
+        </>
+      ) : (
+        <Chip title="Declared in .env.local. Survives a restart; remove it there.">.env.local</Chip>
+      )}
+    </li>
   );
 }

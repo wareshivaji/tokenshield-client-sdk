@@ -27,6 +27,7 @@ const badgeVariants = cva(
         warn: 'bg-warn text-warn-foreground ring-warn-foreground/25',
         fail: 'bg-fail text-fail-foreground ring-fail-foreground/25',
         info: 'bg-info text-info-foreground ring-info-foreground/25',
+        alt: 'bg-alt text-alt-foreground ring-alt-foreground/25',
         skip: 'bg-muted text-muted-foreground ring-border',
         outline: 'bg-transparent text-muted-foreground ring-border',
       },

@@ -25,18 +25,18 @@ const toggleItemVariants = cva(
     variants: {
       size: {
         default: 'h-8 min-w-8 px-2.5 py-1',
-        sm: 'h-7 min-w-7 px-2 text-[11px]',
+        sm: 'h-7 min-w-7 px-2 text-2xs',
       },
       tone: {
         // Selected reads as the action colour; unselected as a quiet outline.
         default:
-          'border-input text-muted-foreground hover:border-ring/50 hover:text-foreground data-[state=on]:border-primary/60 data-[state=on]:bg-primary/15 data-[state=on]:text-primary',
+          'border-input text-muted-foreground hover:border-ring/50 hover:text-foreground data-[state=on]:border-primary/60 data-[state=on]:bg-primary/15 data-[state=on]:text-info-foreground',
         // Amber, for a toggle that turns on something deliberately wrong.
         warn: 'border-input text-muted-foreground hover:border-warn-foreground/50 data-[state=on]:border-warn-foreground/50 data-[state=on]:bg-warn data-[state=on]:text-warn-foreground',
       },
       // A disabled item must not merely look unselected.
       unavailable: {
-        true: 'border-dashed border-border/60 text-muted-foreground/40 line-through decoration-1',
+        true: 'border-dashed border-border/60 text-muted-foreground/60 line-through decoration-1',
         false: '',
       },
     },

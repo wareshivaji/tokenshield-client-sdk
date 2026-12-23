@@ -255,4 +255,38 @@ check(
   { credentialHeaders: [], gatewayKeyLeaked: false, leakedVia: [] },
 );
 
+
+// ── Workload identity tokens and JWTs ────────────────────────────────────────
+//
+// The same cases as the engine's test_mask.py / test_redact.py, so the two
+// maskers stay byte-identical. Fake fixtures of the right shape only.
+
+const WIF_TOKEN = 'ts-aws-v1.dG9rZW5zaGllbGQ6b3JnOnRzX2FiYw.aHR0cHM6Ly9zdHMuYW1hem9uYXdzLmNvbS9XYZ1';
+const AZURE_TOKEN = 'ts-azure-v1.dG9rZW5zaGllbGQ6b3Jn.eyJhbGciOiJSUzI1NiJ9.eyJvaWQiOiJvIn0.c2lnQ9z';
+const JWT = 'eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20ifQ.c2lnWXYZ';
+
+check('a workload token keeps its kind and nothing else', maskSecret(WIF_TOKEN), 'ts-aws-v1.…XYZ1');
+check('an Azure token is not cut mid-prefix', maskSecret(AZURE_TOKEN), 'ts-azure-v1.…nQ9z');
+check('a JWT keeps only its shape', maskSecret(JWT), 'eyJ…WXYZ');
+check('a gateway key is masked exactly as before', maskSecret(KEY), 'cg-ak-FAKE…ABCD');
+check(
+  'a token in a header keeps its scheme word',
+  redactHeaders({ Authorization: `Bearer ${WIF_TOKEN}` })['Authorization'],
+  'Bearer ts-aws-v1.…XYZ1',
+);
+
+const scrubbedShapes = scrubText(`rejected ${WIF_TOKEN} and ${JWT}`, [KEY]);
+check(
+  'scrubText masks tokens it was never told about',
+  scrubbedShapes.includes(WIF_TOKEN) || scrubbedShapes.includes(JWT),
+  false,
+);
+check('…as their masked forms', scrubbedShapes, 'rejected ts-aws-v1.…XYZ1 and eyJ…WXYZ');
+check('ordinary base64 starting eyJ is left alone', scrubText('eyJhIjoxfQ== is JSON', []), 'eyJhIjoxfQ== is JSON');
+check(
+  'a workload token reaching a third party is a leak',
+  summariseCredentialExposure({ 'x-forwarded-auth': `Bearer ${WIF_TOKEN}` }).leakedVia,
+  ['x-forwarded-auth'],
+);
+
 done();

@@ -18,7 +18,7 @@ function Textarea({ className, ...props }: ComponentProps<'textarea'>) {
       data-slot="textarea"
       className={cn(
         'mono flex field-sizing-content min-h-16 max-h-[60vh] w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed text-foreground transition-colors outline-none',
-        'placeholder:text-muted-foreground/60 hover:border-ring/50',
+        'placeholder:text-muted-foreground/70 hover:border-ring/50',
         'disabled:cursor-not-allowed disabled:opacity-50',
         'aria-invalid:border-destructive',
         className,

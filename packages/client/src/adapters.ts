@@ -348,17 +348,27 @@ async function callOpenAI(client: OpenAI, surfaceId: string, body: unknown): Pro
 }
 
 /**
- * No reachable surface since 2026-09-02 — `/v1/messages` left the tested scope,
- * so `ANTHROPIC_SDK_SURFACES` is empty and this always throws. Kept because it
- * is the only thing that can show what `@anthropic-ai/sdk` extracts from an
- * error; restoring the surface is the only change needed to use it again.
+ * Dispatches to the Anthropic SDK method matching our surface id.
+ *
+ * Unreachable from 2026-09-02 to 2026-12-23 while `/v1/messages` was out of
+ * scope, and kept for this moment: it is the only thing that shows what
+ * `@anthropic-ai/sdk` extracts from an error. The SDK sends the credential as
+ * `x-api-key` and adds `anthropic-version` itself, which is exactly what Claude
+ * clients send — so this is the customer's request, not ours.
  */
 async function callAnthropic(
-  _client: Anthropic,
+  client: Anthropic,
   surfaceId: string,
-  _body: unknown,
+  body: unknown,
 ): Promise<unknown> {
-  throw new Error(`The Anthropic SDK has no method for surface "${surfaceId}"`);
+  // Untyped on purpose, as in callOpenAI: a malformed body must reach the wire.
+  const payload = body as never;
+  switch (surfaceId) {
+    case 'messages':
+      return client.messages.create(payload);
+    default:
+      throw new Error(`The Anthropic SDK has no method for surface "${surfaceId}"`);
+  }
 }
 
 export async function runWithSdk(

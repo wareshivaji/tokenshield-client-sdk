@@ -46,13 +46,22 @@ export { Toggle } from './toggle';
 export { ToggleGroup, ToggleGroupItem } from './toggle-group';
 
 // The lab's own — these encode something about gateways and verdicts.
-export type { CheckStatusLike } from './lab';
+export type { CheckStatusLike, ChipTone, NoticeTone } from './lab';
 export {
   Card,
+  Chip,
   Empty,
+  ErrorNotice,
   Field,
+  IconButton,
   Json,
+  KeyValueList,
+  Loading,
   Notice,
+  SectionTitle,
+  SpendNote,
+  Spinner,
+  Stat,
   StatusPill,
   VerdictLegend,
   VerdictPill,

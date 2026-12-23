@@ -56,7 +56,7 @@ function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitiv
       className={cn(
         "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-3 py-1 text-sm font-medium transition-colors outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         'data-[state=inactive]:text-muted-foreground data-[state=inactive]:hover:text-foreground',
-        'data-[state=active]:bg-primary/15 data-[state=active]:text-primary data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-primary/40',
+        'data-[state=active]:bg-primary/15 data-[state=active]:text-info-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-primary/40',
         className,
       )}
       {...props}

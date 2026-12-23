@@ -1,13 +1,17 @@
+import { ChevronRight, Inbox, RefreshCw } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
-import type { Exchange, ExchangeSummary } from '@tokenshield/client';
-
-import { api } from '../api';
+import { api, asError } from '../api';
+import type { LabExchange, LabExchangeSummary } from '../api';
+import { cn } from '../lib/utils';
 import { ExchangeDetail } from './ExchangeDetail';
 import {
-  Button,
   Card,
+  Chip,
   Empty,
+  ErrorNotice,
+  IconButton,
+  Loading,
   Table,
   TableBody,
   TableCell,
@@ -24,14 +28,14 @@ export function ExchangeLog({
   capacity,
   onRefresh,
 }: {
-  runs: ExchangeSummary[];
+  runs: LabExchangeSummary[];
   total: number;
   capacity: number;
   onRefresh: () => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Exchange | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<LabExchange | null>(null);
+  const [error, setError] = useState<Error | null>(null);
 
   async function toggle(id: string): Promise<void> {
     if (openId === id) {
@@ -45,7 +49,7 @@ export function ExchangeLog({
     try {
       setDetail(await api.exchange(id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(asError(err));
     }
   }
 
@@ -54,68 +58,110 @@ export function ExchangeLog({
       title="Exchange log"
       subtitle={`${total} of ${capacity} kept in memory · nothing is written to a database`}
       right={
-        <Button type="button" onClick={onRefresh} variant="outline" size="sm">
-          Refresh
-        </Button>
+        <IconButton label="Refresh the log" onClick={onRefresh} side="left">
+          <RefreshCw />
+        </IconButton>
       }
+      flush
     >
-      <div className="mb-3">
+      <div className="border-b border-border px-4 py-2">
         <VerdictLegend />
       </div>
       {runs.length === 0 ? (
-        <Empty>No calls yet. Anything this lab sends lands here.</Empty>
+        <div className="p-4">
+          <Empty icon={Inbox}>No calls yet. Anything this lab sends lands here.</Empty>
+        </div>
       ) : (
-        <div className="overflow-hidden rounded-md border border-zinc-800">
-          <Table className="text-xs">
-            <TableHeader className="bg-muted/50 text-[10px] text-muted-foreground">
-              <TableRow>
-                <TableHead>Time</TableHead>
-                <TableHead>Surface</TableHead>
-                <TableHead>Request</TableHead>
-                <TableHead>Target</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Verdict</TableHead>
-                <TableHead className="text-right">ms</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {runs.map((run) => (
+        <Table className="table-fixed text-xs">
+          <TableHeader className="bg-muted/40">
+            <TableRow>
+              <TableHead className="w-8 px-0" aria-label="Open" />
+              <TableHead className="w-28">Time</TableHead>
+              <TableHead className="w-36">Surface</TableHead>
+              <TableHead>Request</TableHead>
+              <TableHead className="w-48">Target</TableHead>
+              <TableHead className="w-20">Status</TableHead>
+              <TableHead className="w-36">Verdict</TableHead>
+              <TableHead className="w-24">Duration</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {runs.map((run) => {
+              const open = openId === run.id;
+              return (
                 <Fragment key={run.id}>
                   {/* `data-state="selected"` is the hook TableRow already styles, so
-                      the open row no longer carries a colour of its own. */}
+                      the open row carries no colour of its own. The row is the
+                      disclosure, so it takes focus and Enter/Space like a button. */}
                   <TableRow
                     onClick={() => void toggle(run.id)}
-                    data-state={openId === run.id ? 'selected' : undefined}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void toggle(run.id);
+                      }
+                    }}
+                    tabIndex={0}
+                    aria-expanded={open}
+                    data-state={open ? 'selected' : undefined}
                     className="cursor-pointer"
                   >
+                    <TableCell className="px-0 text-center">
+                      <ChevronRight
+                        aria-hidden
+                        className={cn(
+                          'inline size-3.5 text-muted-foreground transition-transform',
+                          open && 'rotate-90',
+                        )}
+                      />
+                    </TableCell>
                     <TableCell className="mono text-muted-foreground">
                       {run.startedAt.slice(11, 23)}
                     </TableCell>
-                    <TableCell className="text-foreground/80">{run.surface}</TableCell>
-                    <TableCell className="mono text-muted-foreground">
-                      {run.method} {run.path}
+                    <TableCell className="truncate text-foreground">{run.surface}</TableCell>
+                    <TableCell
+                      className="mono truncate text-muted-foreground"
+                      title={`${run.method} ${run.path}`}
+                    >
+                      <span className="text-muted-foreground">{run.method}</span> {run.path}
                     </TableCell>
-                    <TableCell className="text-muted-foreground">
+                    <TableCell
+                      className="truncate text-muted-foreground"
+                      title={`${run.profileLabel}${run.keyAlias !== null ? ` · ${run.keyAlias}` : ''}`}
+                    >
+                      {run.credentialKind === 'wif' && (
+                        <Chip
+                          tone="info"
+                          className="mr-1.5"
+                          title="Signed in with a workload identity"
+                        >
+                          WIF
+                        </Chip>
+                      )}
                       {run.profileLabel}
                       {run.keyAlias !== null && (
-                        <span className="mono ml-1 text-zinc-600">· {run.keyAlias}</span>
+                        <span className="mono ml-1 text-muted-foreground">· {run.keyAlias}</span>
                       )}
                     </TableCell>
-                    <TableCell className="mono text-foreground/80">{run.status ?? '—'}</TableCell>
+                    <TableCell className="mono text-foreground">{run.status ?? '—'}</TableCell>
                     <TableCell>
                       <VerdictPill kind={run.verdictKind} />
                     </TableCell>
-                    <TableCell className="mono text-right text-muted-foreground">
-                      {run.totalMs}
-                    </TableCell>
+                    <TableCell className="mono text-muted-foreground">{run.totalMs} ms</TableCell>
                   </TableRow>
-                  {openId === run.id && (
-                    <TableRow>
-                      <TableCell colSpan={7} className="p-0">
+                  {open && (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={8} className="p-0">
                         {error !== null ? (
-                          <div className="p-4 text-xs text-rose-400">{error}</div>
+                          <div className="p-4">
+                            <ErrorNotice
+                              error={error}
+                              title="Could not load this exchange"
+                              compact
+                            />
+                          </div>
                         ) : detail === null ? (
-                          <div className="p-4 text-xs text-zinc-500">Loading…</div>
+                          <Loading>Loading the exchange…</Loading>
                         ) : (
                           <ExchangeDetail exchange={detail} />
                         )}
@@ -123,10 +169,10 @@ export function ExchangeLog({
                     </TableRow>
                   )}
                 </Fragment>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+              );
+            })}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );

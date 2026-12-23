@@ -5,24 +5,37 @@ What each page is for, and how to convince yourself it works.
 Start the lab:
 
 ```bash
+# terminal 1 — the engine
+cd ~/Cloudgov/tokenshield-lab-engine
+python -m uvicorn engine.app:app --host 127.0.0.1 --port 8801
+
+# terminal 2 — the UI (run build:probe once, and after any change to packages/client)
 cd ~/Cloudgov/tokenshield-client-sdk
-npm run dev
+npm run build:probe
+npm run dev:web
 ```
 
-Open **http://127.0.0.1:5173**. Stop it with **Ctrl+C in that terminal** — not `kill-port`.
-`npm run dev` runs `concurrently`, which supervises `tsx watch` and `vite`: kill the process
-holding a port and the supervisor immediately starts a replacement.
+Open **http://127.0.0.1:5173**. Stop each with **Ctrl+C in its terminal**. An engine started before
+a code change keeps serving the old code until you restart it.
 
-Two things are true on every page:
+Three things are true on every page:
 
-- **The target strip at the top** always names the gateway, the key alias and the auth header the
-  next call will use. If you only read one thing before believing a result, read that.
+- **The target strip at the top** always names the gateway, the credential and the auth header the
+  next call will use. The credential is either an API key or a **workload identity** (AWS, GCP,
+  Azure, or a pasted token — set up with `TSLAB_WIF_<ALIAS>` lines in `.env.local`). If you only
+  read one thing before believing a result, read that.
 - **The exchange log at the bottom** records every call the lab has made this session. Click any
-  row for the full request, the response headers with the gateway's own signal highlighted, and
-  **copy as curl** to reproduce it elsewhere.
+  row for its detail, in four tabs: **Overview** (verdict, guardrail, gateway signal, budgets),
+  **Request**, **Response**, and **Usage record**, plus **copy as curl** to reproduce it elsewhere.
+- **Usage record** answers "did the gateway record this request?". It reads the request's row from
+  `ai_gateway_otel_spans` by its `X-Request-ID` and checks it against what the lab saw: status,
+  endpoint, model, tokens, sign-in method, cost. Read-only; it needs a
+  `TSLAB_CLICKHOUSE_<PROFILE_ID>` line in `.env.local`, and the tab says how when it is missing.
+  Today the gateway writes that table for chat completions and responses only.
 
-Anything that reaches a provider says **"real tokens, real spend"** next to the button. Everything
-else is free.
+Anything that reaches a provider says **"Uses real tokens"** next to its button. Everything else is
+free. Every page opens with a short **How to use this page** guide, and the page you are on is in
+the URL (`#/playground`), so a refresh keeps it.
 
 ---
 
@@ -70,11 +83,11 @@ and an MCP tool list whose blocked entries are the ones you blocked.
 
 **What it is for.** Sending one request to any tested surface and seeing exactly what came back.
 
-> **Scope narrowed 2026-09-02.** The tested surfaces are `/v1/chat/completions`, `/v1/responses`,
-> and the two MCP endpoints. The Anthropic surface, text completions, embeddings and moderations
-> were removed — the gateway is not being held to those, so findings there were not going to be
-> acted on. The token counter is still called as a free *instrument* for the allowedModels gate,
-> but it is no longer a tab.
+> **Scope.** The tested surfaces are `/v1/chat/completions`, `/v1/responses`, `/v1/messages`
+> (Anthropic, back since 2026-12-23 — Claude Code and smart routing use it) and the two MCP
+> endpoints. Text completions, embeddings and moderations stay out — the gateway is not being held
+> to those. The token counter is still called as a free *instrument* for the allowedModels gate,
+> but it is not a tab.
 
 **Try this.**
 
@@ -127,57 +140,69 @@ shape.
 **What it is for.** Raw HTTP shows the response body. Only a real SDK shows what a developer's
 `catch` block actually receives.
 
+Five clients, each compared with the same request sent as **Plain HTTP**:
+
+| Client | Package | APIs it can send |
+|---|---|---|
+| OpenAI SDK — Node | `openai` (npm) | Chat Completions, Responses |
+| OpenAI SDK — Python | `openai` (PyPI) | Chat Completions, Responses |
+| Anthropic SDK — Node | `@anthropic-ai/sdk` (npm) | Messages |
+| Anthropic SDK — Python | `anthropic` (PyPI) | Messages |
+
+The table at the top of the page shows the installed version of each; a missing one says
+"not installed". Clients that cannot send the chosen API are greyed out.
+
 **Try this.**
 
-1. Leave *raw HTTP* and *openai* both selected, press **Send via 2 clients**. The headline says
-   **clients agree** or **clients disagree**.
-2. Switch the surface to *Moderations* and send again. Both get a 501, but the openai card shows you
-   what the customer sees: `InternalServerError`, no `type`, no `code`, and a quoted JSON string as
-   the message.
-3. Set **SDK maxRetries** to 2 and send Moderations again. **Three attempts.** A 501 is retryable
-   under the SDK's rules, and `openai`'s default is 2 — so a permanently unsupported endpoint costs
-   three round trips before failing.
-4. Apply the `stop as string ⚠` probe and send via openai. That is what a developer sees for that
-   bug: a Bedrock message about `inferenceConfig.stopSequences` for a perfectly legal OpenAI request.
-5. Note the **headers this SDK added** — eight `x-stainless-*`. Real customer traffic carries these.
+1. Leave Chat Completions, tick *Plain HTTP*, *OpenAI SDK — Node* and *OpenAI SDK — Python*, and
+   send. The headline says whether the clients agree.
+2. Apply the `guardrail trip` probe and send again. The Python SDK's error has no `type` or `code`;
+   the gateway's sentence only appears inside the error text. That is what a Python developer gets.
+3. Switch the API to *Anthropic Messages*. The client list moves to the two Anthropic SDKs.
+4. Set **SDK maxRetries** and send something the SDK retries (a 429 or 5xx): every attempt is shown.
+5. Note the **headers each SDK added** — the `x-stainless-*` set. Real customer traffic carries them.
 
 ---
 
 ## 5 · Governance
 
-**What it is for.** The rejections that are *supposed* to happen, and whether they arrive in a form
-a client can act on.
+**What it is for.** "Do my key's limits work?" — the refusals that are *supposed* to happen, and
+whether they arrive in a form a client can act on.
+
+Six cards, one per limit. Each says what the limit does, what the lab sends, the correct refusal
+(status and code), and what the key needs for that refusal to appear. Every card has **Try it** on
+the page itself:
+
+| Card | Correct refusal | Cost |
+|---|---|---|
+| Allowed models | 403 `model_not_allowed_for_key` | free (token counter) |
+| Provider access | 403 `no_credential_for_provider` / `provider_budget_missing` | free |
+| Requests per minute | 429 rate limit exceeded | free (burst of `GET /v1/models`) |
+| IP allow list | 403 `ip_not_allowed` | free |
+| Key budget | 429 `key_budget_exceeded` | one tiny chat request |
+| Content guardrails | 400 `guardrail_violation` | one chat request (default text is a made-up SSN) |
+
+Each result reads **Refused correctly**, **Refused, but not as expected**, **Refused by something
+else**, or **Not refused** — the last one says what the key needs.
 
 **Try this.**
 
-1. **Mint a disposable key.** Needs a `cg-mk-` management key configured. Give it a name, a tiny
-   budget (`0.0001`), one day's expiry. It is registered and selected automatically, and its raw
-   value never reaches the page.
-2. With that key selected, go to the Playground and send a few chat requests with `max_tokens: 900`.
-   Around the third you get a **429** — `insufficient_quota`, `key_budget_exceeded`, with
-   `spend_usd`, `limit_usd` and `budget_name` in the body. The console names it `budget`, not
-   `ratelimit`.
-3. Mint another with `ip_allow_list` = `203.0.113.0/24` and use it: `403`, "Your IP address is not
-   allowed", classified `ip-blocked`.
-4. Mint one with `allowed_models` = `bedrock-nova-micro`, then call a different model: `403
-   model_not_allowed_for_key` naming the refused model.
-5. Press **Trip it** on the *allowedModels* card. It probes eight cross-provider model ids using the
-   token counter, which generates nothing — so it is free. `404` means the gateway does not route
-   that model; `403 model-denied` means it does and this key may not use it. Only the second
-   exercises the gate.
-6. Press **Trip it** on *Rate limit*. It bursts 80 free requests. On a key with no RPM configured it
-   will **not** fire — which is itself the finding.
-
-Cards state whether they **spend**, and what they need before they can be tested at all.
+1. With your normal key, press **Try it** on *Allowed models* and *IP allow list*. Both are free.
+2. Press **Try it** on *Content guardrails* with the default text and see whether your org's PII
+   rule blocks it. If nothing blocks, the card says whether the org has no rules or none matched.
+3. **Create a test key** is at the bottom, because it creates a **real** API key in the gateway.
+   Needs a `cg-mk-` management key. Give it a tiny budget, an IP list or one allowed model, and the
+   cards above will refuse with it.
 
 ---
 
 ## 6 · Tools & MCP
 
-**What it is for.** One reply takes two or three HTTP requests when tools are involved. This runs
-the whole conversation.
+**What it is for.** The two ways a model uses tools through the gateway, on two tabs:
+**Tool calling** (functions your own code defines — one reply takes two or three HTTP requests, and
+this runs the whole conversation) and **MCP servers** (what this key may reach through the gateway).
 
-**Try this.**
+**Try this — Tool calling tab.**
 
 1. Leave `get_weather` selected, press **Run tool loop**. You get a turn timeline: turn 1 offers the
    tool and comes back `finish_reason: tool_calls`; the lab executes it locally; turn 2 sends the
@@ -192,12 +217,16 @@ the whole conversation.
    comes back as a `function_call` item inside `output[]`, and the continuation goes back as
    `input[]` items keyed by `call_id`. Tick **send the other surface's tool shape** to make the
    realistic client mistake on purpose — reusing a chat tool definition on Responses.
-6. Press **List servers & tools**. If any exist you get a policy count per tool — `allow` / `block`,
-   with `ask` highlighted if present, because the gateway still advertises that value for a state
-   its enforcement model no longer has. Each server gets a **test reachability** button, which is
-   the only honest answer to "is this server up?" as distinct from "does the gateway list it",
-   which it will do either way. If you get `{"servers":[]}`, note that this endpoint cannot
-   distinguish "none configured" from "discovery failed" — both look like an empty list.
+**Try this — MCP servers tab.**
+
+1. Press **List servers and tools**. You get each server and tool with its policy — `allow` /
+   `block`, with `ask` highlighted if present, because the gateway still advertises that value for
+   a state its enforcement model no longer has. If you get `{"servers":[]}`, note that this endpoint
+   cannot tell "none configured" from "discovery failed".
+2. Press the plug button on a server to check it is actually up — the only honest answer to "is
+   this server up?", as distinct from "does the gateway list it", which it does either way.
+3. Use **Call a tool**: pick a server and tool, give JSON arguments, and call it through the gateway
+   with no model involved. The tool really runs.
 
 ---
 
@@ -208,28 +237,30 @@ doing what it did last week?".
 
 **Try this.**
 
-1. Pick **Client conformance** and press **Run suite**. Results stream in.
-2. Look at the outcomes. You should get several `pass` and **two `landmine`** rows. A landmine row
-   matching is the *expected* state for a known defect — it means the bug is still there. **An
-   all-green suite here would be suspicious, not reassuring.**
+1. Pick a suite. Before running, the table under the tabs lists every test: what it checks, the
+   expected answer, and whether it reaches a provider.
+2. Pick **Client conformance** and press **Run suite**. Results stream in, each with a **Why**
+   sentence. You should get several *Passed* and **two *Known gateway bug*** rows — that is the
+   expected state for a known defect. **An all-green suite here would be suspicious, not
+   reassuring.**
 3. Untick *include scenarios that reach a provider* and run again — the free subset only.
 4. Set **Compare against** to a second gateway and run. Every row is labelled with its target. If
-   the key is not valid on that gateway you get `blocked` rows, not fake failures: the target
-   refused the request, so nothing was measured and you should draw no conclusion.
-5. Press **Export to out/**. A JSON and a Markdown report land in `out/`, each stamped with target,
+   the key is not valid there you get *Couldn't tell* rows, not fake failures.
+5. Run the **Messages** suite with a Claude model: its 401 test shows the known bug F-18 (auth
+   errors on `/v1/messages` come back in the OpenAI format).
+6. Press **Export to out/**. A JSON and a Markdown report land in `out/`, each stamped with target,
    base URL, key alias and model. The Markdown is ready to paste into a ticket.
 
-**Reading the outcomes:**
+**Reading the results:**
 
-| Outcome | Means |
+| Result | Means |
 |---|---|
-| `pass` | Behaved as a client is entitled to expect |
-| `FAIL` | Did not — investigate |
-| `landmine` | A known defect, still present. Expected |
-| `CHANGED` | A known defect stopped behaving that way. Probably fixed — go look |
-| `not yet` | A feature still being built. The expectation states the *target*, so this is the expected state — and when such a row turns `pass`, the feature landed |
-| `blocked` | The target refused the request outright. Nothing was measured |
-| `error` | No response at all |
+| Passed | Behaved as a client is entitled to expect |
+| Failed | Did not — investigate |
+| Known gateway bug | A known defect, still present. Expected |
+| Known bug changed | A known defect stopped behaving that way. Probably fixed — go look |
+| Not built yet | A feature still being built. The expectation states the *target*, so when such a row turns Passed, the feature landed |
+| Couldn't tell | The target refused the request before anything was checked, or no answer came back. Draw no conclusion |
 
 Every row also carries a small **reference** chip saying where its expectation came from, because
 that is the difference between "the gateway is wrong" and "we assumed something":
@@ -237,6 +268,7 @@ that is the difference between "the gateway is wrong" and "we assumed something"
 | Chip | Means |
 |---|---|
 | `openai` | OpenAI's published behaviour — the contract clients are actually written against |
+| `anthropic` | Anthropic's published Messages API behaviour |
 | `mcp-spec` | The MCP specification: handshake order, JSON-RPC result shapes |
 | `litellm` | The compatibility target. **Not** verified against a local LiteLLM here — documented behaviour, pending confirmation |
 | `measured` | Only what this gateway was observed doing once. It cannot tell you that behaviour is *correct*, so a `measured` row that starts failing means something *changed* |

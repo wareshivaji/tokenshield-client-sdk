@@ -1,6 +1,6 @@
 import { createSuite } from './_harness.mjs';
 
-import { checkMcpItems, checkResponsesLifecycle } from '../dist/index.js';
+import { analyseStream, checkMcpItems, checkResponsesLifecycle } from '../dist/index.js';
 
 const { check, truthy, done } = createSuite('responses lifecycle + tool listing');
 
@@ -196,6 +196,89 @@ check(
   'a complete tool raises nothing at all',
   checkMcpItems(listing([{ name: 'search', description: 'Finds things', input_schema: {} }])),
   [],
+);
+
+// ── /v1/messages streams, and streams that break after they open ────────────
+//
+// Frames recorded from the gateway's own writers (2026-12-23): Anthropic's
+// event stream relayed by internal/proxy/messages.go, `stream_error` from
+// streaming.go:279, and a guardrail OutputBlockBody followed by [DONE].
+
+let mseq = -1;
+const frame = (event, parsed) => ({ seq: (mseq += 1), t: mseq * 10, event, raw: JSON.stringify(parsed), parsed });
+const anthropicStream = [
+  frame('message_start', {
+    type: 'message_start',
+    message: { id: 'msg_01', role: 'assistant', content: [], usage: { input_tokens: 12, output_tokens: 1 } },
+  }),
+  frame('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+  frame('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'po' } }),
+  frame('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ng' } }),
+  frame('content_block_stop', { type: 'content_block_stop', index: 0 }),
+  frame('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } }),
+  frame('message_stop', { type: 'message_stop' }),
+];
+const messages = analyseStream('messages', anthropicStream);
+check('messages: text is assembled from text_delta frames', messages.text, 'pong');
+check('messages: the stop reason is read from message_delta.delta', messages.finishReason, 'end_turn');
+check(
+  'messages: usage joins input (message_start) and output (message_delta)',
+  [messages.usage?.input, messages.usage?.output, messages.usage?.total],
+  [12, 4, 16],
+);
+check('messages: a clean stream has no anomalies and no [DONE] complaint', messages.anomalies, []);
+check('messages: a clean stream carries no error', messages.error, undefined);
+
+const overloaded = analyseStream('messages', [
+  ...anthropicStream.slice(0, 3),
+  frame('error', { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+]);
+check('messages: an error event is reported as the stream error', overloaded.error?.code, 'overloaded_error');
+truthy(
+  'messages: and named in the anomalies',
+  overloaded.anomalies.some((a) => a.issue === 'stream ended on an error (overloaded_error): Overloaded'),
+);
+
+const chatDelta = { seq: 0, t: 1, raw: '', parsed: { id: 'c', created: 1, choices: [{ index: 0, delta: { content: 'po' } }] } };
+const doneFrame = { seq: 2, t: 3, raw: '[DONE]', done: true };
+const midStream = analyseStream('chat.completions', [
+  chatDelta,
+  { seq: 1, t: 2, raw: '', parsed: { error: 'stream_error', message: 'upstream reset' } },
+]);
+check('chat: stream_error is read as a flat error frame', midStream.error, {
+  message: 'upstream reset',
+  code: 'stream_error',
+  seq: 1,
+});
+const blocked = analyseStream('chat.completions', [
+  chatDelta,
+  {
+    seq: 1,
+    t: 2,
+    raw: '',
+    parsed: {
+      error: 'guardrail_violation',
+      message: 'Response blocked by content guardrails. Guardrail "No secrets" found content it does not allow in the model\'s answer.',
+      guardrailName: 'No secrets',
+      guardrailType: 'CUSTOM_CODE',
+    },
+  },
+  doneFrame,
+]);
+check('chat: an output guardrail block is the stream error', blocked.error?.code, 'guardrail_violation');
+truthy('chat: with the gateway\'s own sentence', blocked.error?.message.startsWith('Response blocked'));
+const toolFrame = { seq: 1, t: 2, raw: '', parsed: { type: 'mcp_tool_call', tool: 't', server: 's', status: 'error', result: 'x' } };
+check(
+  'chat: a failed MCP tool frame is not a stream error — the turn carries on',
+  analyseStream('chat.completions', [chatDelta, toolFrame, doneFrame]).error,
+  undefined,
+);
+check(
+  'responses: a guardrail block under event: error is read too',
+  analyseStream('responses', [
+    { seq: 0, t: 1, event: 'error', raw: '', parsed: { error: 'guardrail_violation', message: 'Response blocked' } },
+  ]).error?.code,
+  'guardrail_violation',
 );
 
 done();

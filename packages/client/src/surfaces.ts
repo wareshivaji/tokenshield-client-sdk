@@ -38,9 +38,15 @@ const chatSample = (model: string, prompt: string): unknown => ({
  * The surfaces under test.
  *
  * Narrowed 2026-09-02 to chat completions, responses and the MCP endpoints.
- * The Anthropic surface, text completions, embeddings and moderations were
- * removed: the gateway is not being held to those, so testing them produced
- * findings nobody was going to act on.
+ * Text completions, embeddings and moderations were removed: the gateway is not
+ * being held to those, so testing them produced findings nobody was going to
+ * act on.
+ *
+ * The Anthropic Messages surface came BACK on 2026-12-23. It is what Claude
+ * Code, Claude Desktop and the Anthropic SDK send, the gateway smart-routes it
+ * since 2026-12-14, and it was the biggest coverage gap in FINDINGS. Keep this
+ * table identical to `SURFACES` in the engine's `surfaces.py` (minus `sample`):
+ * the engine's test suite compares the two.
  *
  * One thing was genuinely lost with `moderations`: it was the only endpoint
  * that returned the FLAT `{"error":"string"}` envelope, which is the shape no
@@ -70,6 +76,17 @@ export const SURFACES: readonly SurfaceSpec[] = [
     sample: (model, prompt) => ({ model, input: prompt, max_output_tokens: 128 }),
   },
   {
+    id: 'messages',
+    label: 'Anthropic Messages',
+    path: '/v1/messages',
+    method: 'POST',
+    family: 'anthropic',
+    needsModel: true,
+    docs: 'What Claude Code, Claude Desktop and the Anthropic SDK send. Claude models only.',
+    // `max_tokens` is REQUIRED on this API, unlike chat where it is optional.
+    sample: chatSample,
+  },
+  {
     id: 'mcp.servers',
     label: 'MCP servers',
     path: '/v1/mcp/servers',
@@ -94,7 +111,7 @@ export const SURFACES: readonly SurfaceSpec[] = [
 /**
  * Endpoints the lab CALLS but does not test.
  *
- * The scope is chat completions and responses (plus the MCP surface). The token
+ * The scope is chat completions, responses and messages (plus the MCP surface). The token
  * counter is not in that scope and is not a tab — but it is kept because it is
  * the only way to probe the `allowedModels` gate for FREE: it resolves and
  * authorises a model without generating a single token. Deleting it to tidy the
@@ -227,7 +244,31 @@ export function readOutput(surfaceId: string, body: unknown): SurfaceOutput {
     return status !== undefined ? { note: `status: ${status}` } : {};
   }
 
-      if (surfaceId === 'tokens.count') {
+  if (surfaceId === 'messages') {
+    // Anthropic: `content[]` blocks, of which only `text` blocks are prose. A
+    // turn that only calls tools has no text block at all, and that is said
+    // rather than shown as an empty answer.
+    const content = body['content'];
+    const out: SurfaceOutput = {};
+    if (Array.isArray(content)) {
+      const texts = content
+        .filter(isRecord)
+        .filter((block) => block['type'] === 'text')
+        .map((block) => str(block['text']))
+        .filter((t): t is string => t !== undefined);
+      if (texts.length > 0) {
+        out.text = texts.join('');
+      } else {
+        const tools = content.filter((b) => isRecord(b) && b['type'] === 'tool_use').length;
+        if (tools > 0) out.note = `${String(tools)} tool_use block(s), no text.`;
+      }
+    }
+    const stop = str(body['stop_reason']);
+    if (stop !== undefined) out.finishReason = stop;
+    return out;
+  }
+
+  if (surfaceId === 'tokens.count') {
     const keys = ['input_tokens', 'token_count', 'tokens', 'count', 'total_tokens'];
     for (const key of keys) {
       const value = body[key];
@@ -294,18 +335,29 @@ export const OPENAI_SDK_SURFACES = ['chat.completions', 'responses'] as const;
 /**
  * Surfaces the Anthropic SDK can be pointed at.
  *
- * Empty since 2026-09-02: `/v1/messages` left the tested scope, so there is
- * nowhere for this adapter to run. The adapter itself is kept — it is the only
- * thing that can show what `@anthropic-ai/sdk` extracts from an error, and the
- * finding it produced (a 401 on /v1/messages answered in the OPENAI envelope,
- * so the SDK reads no type and no code) is recorded in the ledger. Restoring
- * the surface is the only thing needed to run it again.
+ * Was empty from 2026-09-02, when `/v1/messages` left the tested scope; the
+ * adapter was kept because it is the only thing that can show what
+ * `@anthropic-ai/sdk` extracts from an error. The surface came back on
+ * 2026-12-23 and this is the line that switched it on again. Its first finding
+ * still stands: a 401 on /v1/messages is answered in the OPENAI envelope, so
+ * the SDK reads no type and no code (FINDINGS F-18). Mirrors
+ * `ANTHROPIC_SDK_SURFACES` in the engine's `surfaces.py`.
  */
-export const ANTHROPIC_SDK_SURFACES: readonly string[] = [];
+export const ANTHROPIC_SDK_SURFACES: readonly string[] = ['messages'];
 
+/**
+ * Each vendor SDK in both languages: `openai-sdk` / `anthropic-sdk` are the Node
+ * packages the probe drives, `openai-python` / `anthropic-python` the official
+ * Python packages the engine drives in-process. Mirrors `sdk_modes_for` in the
+ * engine's `surfaces.py` — same modes, same order.
+ */
 export function sdkModesFor(surfaceId: string): ExchangeMode[] {
   const modes: ExchangeMode[] = ['raw'];
-  if ((OPENAI_SDK_SURFACES as readonly string[]).includes(surfaceId)) modes.push('openai-sdk');
-  if ((ANTHROPIC_SDK_SURFACES as readonly string[]).includes(surfaceId)) modes.push('anthropic-sdk');
+  if ((OPENAI_SDK_SURFACES as readonly string[]).includes(surfaceId)) {
+    modes.push('openai-sdk', 'openai-python');
+  }
+  if ((ANTHROPIC_SDK_SURFACES as readonly string[]).includes(surfaceId)) {
+    modes.push('anthropic-sdk', 'anthropic-python');
+  }
   return modes;
 }

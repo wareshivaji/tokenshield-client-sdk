@@ -48,6 +48,8 @@ export interface Expectation {
 export type ExpectationSource =
   /** OpenAI's published API behaviour — the contract clients are written to. */
   | 'openai'
+  /** Anthropic's published Messages API — what Claude Code and the Anthropic SDK are written to. */
+  | 'anthropic'
   /** The MCP specification itself: handshake order, JSON-RPC result shapes. */
   | 'mcp-spec'
   /**
@@ -138,6 +140,17 @@ const chat = (ctx: ScenarioContext, extra: Record<string, unknown> = {}): unknow
   ...extra,
 });
 
+/** The same question on /v1/messages, where `max_tokens` is required. */
+const anthropicMessages = (
+  ctx: ScenarioContext,
+  extra: Record<string, unknown> = {},
+): unknown => ({
+  model: ctx.model,
+  max_tokens: 16,
+  messages: [{ role: 'user', content: 'Reply with exactly: pong' }],
+  ...extra,
+});
+
 export const SUITES: readonly Suite[] = [
   {
     id: 'conformance',
@@ -147,7 +160,7 @@ export const SUITES: readonly Suite[] = [
     scenarios: [
       {
         id: 'auth-401',
-        title: 'No credential → 401 in an OpenAI envelope',
+        title: 'No credential → 401 in the OpenAI error format',
         why: 'The front door. An SDK must be able to parse this to tell the developer their key is wrong.',
         surface: 'chat.completions',
         body: (ctx) => chat(ctx),
@@ -186,7 +199,7 @@ export const SUITES: readonly Suite[] = [
       {
         id: 'content-as-array',
         title: 'content as an array of parts → 200',
-        why: 'Was LANDMINE-2 and is fixed. Kept so a regression is caught rather than rediscovered.',
+        why: 'Was a known gateway bug (LANDMINE-2) and is fixed. Kept so it is caught if it comes back.',
         surface: 'chat.completions',
         body: (ctx) => ({
           model: ctx.model,
@@ -331,13 +344,24 @@ export const SUITES: readonly Suite[] = [
         spends: true,
         expect: { status: 200, verdict: 'ok', contains: '21' },
       },
+      {
+        id: 'responses-smart-router',
+        title: 'The smart-router name is not routed on Responses → 404',
+        why: 'Smart routing runs on /v1/chat/completions and /v1/messages only. On /v1/responses the router name is looked up as an ordinary model and refused with 404 model_not_found, so a client moving from chat to Responses loses routing with nothing but that 404 to say so. A pass means that is still true; a failure means Responses started routing, or the org renamed its router, and this row should change.',
+        surface: 'responses',
+        body: () => ({ model: 'smart-router', input: 'Reply with exactly: pong', max_output_tokens: 16 }),
+        reference: 'measured',
+        // Free while the 404 holds: the refusal comes before any provider call.
+        spends: false,
+        expect: { status: 404, verdict: 'not-found', contains: 'smart-router' },
+      },
     ],
   },
   {
     id: 'mcp',
     title: 'MCP',
     description:
-      'The MCP surface, measured against the MCP specification rather than against what this gateway currently does — the implementation is still landing, so a `not-implemented` row here is the expected state and not a defect. All free. Per-tool policy and x-mcp-servers scoping need at least one configured server and are not asserted here.',
+      'The MCP surface, measured against the MCP specification rather than against what this gateway currently does — the implementation is still landing, so a “not built yet” result here is expected, not a defect. All free. Per-tool policy and x-mcp-servers scoping need at least one configured server and are not checked here.',
     scenarios: [
       {
         id: 'mcp-tools-list-shape',
@@ -363,7 +387,7 @@ export const SUITES: readonly Suite[] = [
       },
       {
         id: 'mcp-servers-listing',
-        title: 'The server listing is a well-formed envelope',
+        title: 'The server listing has the expected shape',
         why: 'A console or an agent needs to enumerate entitlement before doing anything else. An empty list is fine; a missing `servers` key is not.',
         surface: 'mcp.servers',
         body: () => ({}),
@@ -411,6 +435,55 @@ export const SUITES: readonly Suite[] = [
         body: () => ({ model: 'claude-sonnet-4', messages: [{ role: 'user', content: 'x' }] }),
         spends: false,
         expect: { verdict: 'model-denied' },
+      },
+    ],
+  },
+  {
+    id: 'messages',
+    title: 'Anthropic Messages',
+    description:
+      'POST /v1/messages — what Claude Code, Claude Desktop and the Anthropic SDK send. This route serves Claude models only, so run it with a Claude model (Anthropic or Bedrock). The two refusals are free and need no particular model.',
+    scenarios: [
+      {
+        id: 'messages-auth-401',
+        title: 'No credential → 401, still in the OpenAI error format',
+        why: 'An Anthropic client reads `error.type` out of `{"type":"error","error":{...}}`. The sign-in check answers every /v1 route in the OpenAI error format, so on this route the Anthropic SDK raises an AuthenticationError carrying no type and no code. A match means that bug is still there.',
+        surface: 'messages',
+        body: (ctx) => anthropicMessages(ctx),
+        unauthenticated: true,
+        landmine: 'F-18',
+        spends: false,
+        expect: { status: 401, verdict: 'auth', envelope: 'openai' },
+      },
+      {
+        id: 'messages-unknown-model',
+        title: 'Unroutable model → 4xx in the Anthropic error format, naming it',
+        why: 'Past the auth check, the Messages handler answers in Anthropic\'s shape — and differently from chat: 400 invalid_request_error ("model is not available") where chat says 404 model_not_found, or 403 permission_error first when the key has an allowlist. A client serving both surfaces has to handle both.',
+        surface: 'messages',
+        body: (ctx) => anthropicMessages(ctx, { model: 'no-such-model-in-any-catalogue' }),
+        reference: 'measured',
+        spends: false,
+        expect: { status: [400, 403], envelope: 'anthropic', contains: 'no-such-model' },
+      },
+      {
+        id: 'messages-basic',
+        title: 'Messages returns text and usage',
+        why: 'The call Claude Code makes on every turn. The answer is `content[]` blocks with a `stop_reason`, and usage is input/output tokens — a different shape from chat that a client must read.',
+        surface: 'messages',
+        body: (ctx) => anthropicMessages(ctx),
+        reference: 'anthropic',
+        spends: true,
+        expect: {
+          status: 200,
+          verdict: 'ok',
+          headers: ['x-request-id'],
+          bodyPath: {
+            'content.0.text': true,
+            stop_reason: true,
+            'usage.input_tokens': true,
+            'usage.output_tokens': true,
+          },
+        },
       },
     ],
   },

@@ -25,19 +25,41 @@ export type TargetSource = 'file' | 'session';
 
 export interface LabProfile extends Profile {
   source: TargetSource;
+  /** The engine can read this gateway's OTEL usage records (a read-only ClickHouse is set up). */
+  usageLookup?: boolean;
 }
 
-export type KeyKind = 'api' | 'management' | 'admin';
+/** `wif` is a workload identity sign-in: the engine builds a token instead of holding a key. */
+export type KeyKind = 'api' | 'management' | 'admin' | 'wif';
+
+/** Where a workload identity token comes from. `token` is a pasted raw token. */
+export type WifProvider = 'aws' | 'gcp' | 'azure' | 'token';
+
+/** The public half of a workload identity sign-in. `subject` is what it signs in as: an AWS profile, a service account, an app id. */
+export interface WifRef {
+  provider: WifProvider;
+  audience: string | null;
+  subject: string | null;
+}
 
 /** What the UI is allowed to know about a credential. Never the raw value. */
 export interface KeyRef {
   alias: string;
   kind: KeyKind;
   masked: string;
+  /** Only on `kind: 'wif'`. */
+  wif?: WifRef;
 }
 
 export interface LabKeyRef extends KeyRef {
   source: TargetSource;
+}
+
+/** How an exchange signed in, and what the gateway should record as its auth method. */
+export interface ExchangeCredential {
+  kind: 'api_key' | 'wif';
+  provider?: WifProvider;
+  authMethod?: 'api_key' | 'workload_identity' | 'federated';
 }
 
 /**
@@ -59,6 +81,8 @@ export type VerdictKind =
   | 'ok'
   | 'auth'
   | 'model-denied'
+  /** The organization's settings: gateway off, model not allowed or disabled by an admin. */
+  | 'org-policy'
   | 'no-credential'
   | 'budget'
   | 'ratelimit'
@@ -81,20 +105,34 @@ export interface Verdict {
   type?: string;
   /** Set when this outcome matches a registered known landmine (Phase 7). */
   landmineId?: string;
+  /** On a `guardrail` verdict: which guardrail, its type, and whether it blocked the request or the answer. */
+  guardrailName?: string;
+  guardrailType?: string;
+  guardrailStage?: 'input' | 'output';
 }
 
 export interface BudgetScope {
   limit?: number;
   spend?: number;
   warning?: string;
+  /** User scope only, and only when a manager grant exists: base + granted = limit. */
+  base?: number;
+  granted?: number;
+  /** RFC 3339 time the soonest grant runs out. */
+  grantExpires?: string;
 }
 
-/** The four budget scopes the gateway reports through response headers. */
+/**
+ * The budget scopes the gateway reports through response headers, in the
+ * order it checks them. `org` is `X-Budget-*` — called `request` until
+ * 2026-12-23, which was wrong: there is no per-request budget.
+ */
 export interface BudgetSnapshot {
-  request?: BudgetScope;
-  key?: BudgetScope;
-  user?: BudgetScope;
+  org?: BudgetScope;
+  team?: BudgetScope;
   group?: BudgetScope;
+  user?: BudgetScope;
+  key?: BudgetScope;
 }
 
 /** Gateway-specific signal lifted out of the response headers. */
@@ -106,6 +144,13 @@ export interface GatewaySignal {
   guardrailMs?: number;
   mcpSessionId?: string;
   budget?: BudgetSnapshot;
+  /** `X-Mcp-Tool-Calls` / `-Errors`: the gateway's own tool loop, on a non-streaming chat answer. */
+  mcpToolCalls?: number;
+  mcpToolErrors?: number;
+  /** `X-TokenShield-*`: what grounded a retrieval answer. */
+  vectorStores?: string[];
+  retrievedChunks?: number;
+  retrievalErrors?: number;
 }
 
 export interface ExchangeRequest {
@@ -156,7 +201,13 @@ export interface Timings {
   guardrailMs?: number;
 }
 
-export type ExchangeMode = 'raw' | 'openai-sdk' | 'anthropic-sdk';
+/**
+ * Who sent a request. The `-sdk` modes are the Node vendor packages (driven by
+ * the probe); the `-python` modes are the official Python packages, driven by
+ * the engine's `pysdk.py`. Only the engine ever sends a `-python` mode.
+ */
+export type ExchangeMode =
+  'raw' | 'openai-sdk' | 'anthropic-sdk' | 'openai-python' | 'anthropic-python';
 
 export interface Exchange {
   id: string;
@@ -169,6 +220,8 @@ export interface Exchange {
   baseUrl: string;
   keyAlias: string | null;
   authScheme: AuthScheme;
+  /** What signed the call. Set by the engine; absent when no credential was presented. */
+  credential?: ExchangeCredential;
   surface: string;
   mode: ExchangeMode;
   request: ExchangeRequest;
@@ -200,6 +253,8 @@ export interface ExchangeSummary {
   envelope: ErrorEnvelope;
   totalMs: number;
   startedAt: string;
+  /** `credential.kind` of the exchange, or null when none was presented. */
+  credentialKind?: ExchangeCredential['kind'] | null;
 }
 
 /** One entry from `GET /v1/models`, as the gateway defines it. */

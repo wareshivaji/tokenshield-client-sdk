@@ -32,16 +32,19 @@ const buttonVariants = cva(
         // already: an action that spends real money against the $2/month test
         // key, and a probe that deliberately exercises a known defect.
         warn: 'bg-warn text-warn-foreground ring-1 ring-inset ring-warn-foreground/30 hover:bg-warn/70',
-        link: 'text-primary underline-offset-4 hover:underline',
+        link: 'text-info-foreground underline-offset-4 hover:underline',
       },
       size: {
         default: 'h-9 px-4 py-2 has-[>svg]:px-3',
         sm: 'h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5',
         // For the in-corner controls on the JSON block, where a 32px button
         // would cover the payload it is meant to sit beside.
-        xs: 'h-6 rounded px-1.5 text-[10px] has-[>svg]:px-1',
+        xs: 'h-6 rounded px-1.5 text-2xs has-[>svg]:px-1',
         lg: 'h-10 rounded-md px-6 has-[>svg]:px-4',
         icon: 'size-9',
+        // Square row actions. Always paired with a tooltip - see IconButton.
+        'icon-sm': 'size-7 rounded-md [&_svg:not([class*=size-])]:size-3.5',
+        'icon-xs': 'size-6 rounded [&_svg:not([class*=size-])]:size-3',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

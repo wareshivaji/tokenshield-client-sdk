@@ -1,10 +1,13 @@
+import { Search, ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
-import type { AuthScheme, McpEntitlement } from '@tokenshield/client';
+import type { AuthScheme, McpEntitlement, McpPolicy } from '@tokenshield/client';
 
 import type { LabConfigResponse, PreflightResponse } from '../api';
+import { PageGuide } from '../components/PageGuide';
 import { TargetPicker } from '../components/TargetPicker';
-import { Card, Empty, Json, StatusPill } from '../components/ui';
+import { Card, Chip, Empty, Input, Json, Notice, StatusPill } from '../components/ui';
+import type { ChipTone } from '../components/ui';
 
 interface ConnectProps {
   config: LabConfigResponse;
@@ -18,8 +21,15 @@ interface ConnectProps {
   onRun: () => void;
   running: boolean;
   result: PreflightResponse | null;
-  error: string | null;
+  error: Error | null;
 }
+
+const POLICY_TONE: Record<McpPolicy, ChipTone> = {
+  allow: 'ok',
+  ask: 'warn',
+  block: 'fail',
+  unknown: 'neutral',
+};
 
 export function Connect(props: ConnectProps) {
   const { config, result } = props;
@@ -41,20 +51,30 @@ export function Connect(props: ConnectProps) {
     );
   }, [result, modelFilter]);
 
+  const passed = result?.checks.filter((c) => c.status === 'pass').length ?? 0;
+
   return (
     <div className="space-y-5">
+      <PageGuide
+        purpose="Check that your gateway and credential work before you test anything else. Everything on this page is free."
+        steps={[
+          'Pick a gateway and a credential. Use Add gateway to enter a new address.',
+          'Press Run preflight.',
+          'Read the checks from top to bottom. If one fails, fix that first, because later checks can fail or be skipped because of it.',
+          'Look through the models and MCP tools listed for this credential, and check they are the ones you expect.',
+        ]}
+        goodLooksLike="The result says ready, and the model and MCP lists match how the credential was set up."
+      />
+
       {config.warnings.length > 0 && (
-        <div className="rounded-lg border border-amber-900/60 bg-amber-950/20 p-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-            Configuration
-          </h3>
-          <ul className="mt-2 space-y-1 text-sm text-amber-200/90">
+        <Notice tone="warn" title="Configuration">
+          <ul className="list-disc space-y-1 pl-4">
             {config.warnings.map((w) => (
-              <li key={w}>· {w}</li>
+              <li key={w}>{w}</li>
             ))}
           </ul>
-          <p className="mono mt-2 text-xs text-amber-200/50">{config.envFile}</p>
-        </div>
+          <p className="mono pt-1 text-xs text-muted-foreground">{config.envFile}</p>
+        </Notice>
       )}
 
       <TargetPicker
@@ -74,33 +94,45 @@ export function Connect(props: ConnectProps) {
         title="Preflight"
         subtitle={
           result !== null
-            ? `${result.profile.label} · ${result.profile.baseUrl} · key ${result.keyAlias ?? 'none'} · ${result.durationMs} ms`
+            ? `${result.profile.label} · ${result.profile.baseUrl} · ${result.keyAlias ?? 'no credential'} · ${result.durationMs} ms`
             : 'Not run yet'
         }
         right={
           result !== null ? (
-            <StatusPill
-              status={result.ok ? 'pass' : 'fail'}
-              label={result.ok ? 'ready' : 'blocked'}
-            />
+            <>
+              <span className="text-xs text-muted-foreground">
+                {passed} of {result.checks.length} passed
+              </span>
+              <StatusPill
+                status={result.ok ? 'pass' : 'fail'}
+                label={result.ok ? 'ready' : 'blocked'}
+              />
+            </>
           ) : undefined
         }
       >
         {result === null ? (
-          <Empty>Run a preflight to check reachability, auth and the key’s model catalogue.</Empty>
+          <Empty icon={ShieldCheck}>
+            Press Run preflight to check that the gateway answers, accepts this credential and lists
+            its models.
+          </Empty>
         ) : (
-          <ul className="divide-y divide-zinc-800">
+          <ul className="divide-y divide-border overflow-hidden rounded-md border border-border animate-in fade-in-0">
             {result.checks.map((check) => (
-              <li key={check.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">
+              <li key={check.id} className="flex items-start gap-3 px-3 py-2.5">
                 <div className="w-20 shrink-0 pt-0.5">
                   <StatusPill status={check.status} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm text-zinc-200">{check.label}</div>
-                  <div className="mt-0.5 text-xs text-zinc-500">{check.detail}</div>
+                  <div className="text-sm text-foreground">{check.label}</div>
+                  <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {check.detail}
+                  </div>
                 </div>
                 {check.latencyMs !== undefined && (
-                  <div className="mono shrink-0 text-xs text-zinc-600">{check.latencyMs} ms</div>
+                  <div className="mono shrink-0 pt-0.5 text-xs text-muted-foreground">
+                    {check.latencyMs} ms
+                  </div>
                 )}
               </li>
             ))}
@@ -110,40 +142,51 @@ export function Connect(props: ConnectProps) {
 
       {result !== null && result.models.length > 0 && (
         <Card
-          title="Models allowed for this key"
-          subtitle="From GET /v1/models. Whether this is the key’s allowedModels or the whole org catalogue is UNVERIFIED — 53 models came back for a $2 test key, and LiteLLM returns only what its key can reach. See FINDINGS.md #13."
+          title="Models available to this credential"
+          subtitle="What the gateway lists for this credential. A model can be listed here and still be refused, so test it in the Playground."
           right={
-            <input
-              value={modelFilter}
-              onChange={(e) => setModelFilter(e.target.value)}
-              placeholder="filter…"
-              className="mono w-40 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 outline-none focus:border-sky-600"
-            />
+            <div className="relative">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                value={modelFilter}
+                onChange={(e) => setModelFilter(e.target.value)}
+                placeholder="Filter models"
+                aria-label="Filter models"
+                className="mono h-8 w-48 pl-8 text-xs"
+              />
+            </div>
           }
         >
-          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-            {models.map((m) => (
-              <div
-                key={m.id}
-                className="rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-1.5"
-              >
-                <div className="mono truncate text-xs text-zinc-200" title={m.id}>
-                  {m.id}
-                </div>
-                {(m.display_name !== undefined || m.anthropic_family_tier !== undefined) && (
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500">
-                    {m.display_name !== undefined && <span>{m.display_name}</span>}
-                    {m.anthropic_family_tier !== undefined && (
-                      <span className="rounded bg-violet-500/10 px-1 text-violet-300">
-                        {m.anthropic_family_tier}
-                      </span>
-                    )}
+          {models.length === 0 ? (
+            <Empty>No model matches &ldquo;{modelFilter}&rdquo;.</Empty>
+          ) : (
+            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+              {models.map((m) => (
+                <div
+                  key={m.id}
+                  className="min-w-0 rounded-md border border-border bg-background/40 px-3 py-2"
+                >
+                  <div className="mono truncate text-xs text-foreground" title={m.id}>
+                    {m.id}
                   </div>
-                )}
-              </div>
-            ))}
-          </div>
-          <p className="mt-3 text-xs text-zinc-600">
+                  {(m.display_name !== undefined || m.anthropic_family_tier !== undefined) && (
+                    <div className="mt-1 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+                      {m.display_name !== undefined && (
+                        <span className="truncate">{m.display_name}</span>
+                      )}
+                      {m.anthropic_family_tier !== undefined && (
+                        <Chip tone="alt">{m.anthropic_family_tier}</Chip>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="mt-3 text-xs text-muted-foreground">
             {models.length} of {result.models.length} shown
           </p>
         </Card>
@@ -151,11 +194,11 @@ export function Connect(props: ConnectProps) {
 
       {mcp !== undefined && (
         <Card
-          title="MCP servers and tools for this key"
-          subtitle="GET /v1/mcp/servers — live on every call, not the 60s cache, so this is the authoritative view"
+          title="MCP servers and tools for this credential"
+          subtitle="Read live from the gateway on every run"
         >
-          <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">
-            {mcp.usable} usable
+          <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
+            <span className="text-foreground">{mcp.usable} usable</span>
             {mcp.totals.block > 0 && <> · {mcp.totals.block} blocked</>}
             {mcp.totals.ask > 0 && (
               <>
@@ -164,72 +207,81 @@ export function Connect(props: ConnectProps) {
               </>
             )}{' '}
             across {mcp.servers.length} server{mcp.servers.length === 1 ? '' : 's'}. A blocked tool
-            is <strong>withheld from the model entirely</strong> rather than refused, so this list —
-            not the model&rsquo;s answer — is what proves a policy is in force.
+            is hidden from the model, not refused, so this list is where you confirm that a block
+            works.
           </p>
+
+          {mcp.servers.length > 0 && mcp.usable === 0 && (
+            <Notice tone="warn" compact title="Servers, but no usable tools" className="mb-3">
+              <p>
+                This credential can see MCP servers but cannot use any of their tools. Check the
+                tool policy for these servers.
+              </p>
+            </Notice>
+          )}
 
           <div className="space-y-3">
             {mcp.servers.map((server) => (
               <div
                 key={server.id ?? server.name}
-                className="rounded border border-zinc-800 bg-zinc-900/40 p-3"
+                className="overflow-hidden rounded-md border border-border"
               >
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="text-xs font-medium text-zinc-200">{server.name}</span>
+                <div className="flex flex-wrap items-baseline gap-2 border-b border-border bg-muted/30 px-3 py-2">
+                  <span className="text-sm text-foreground">{server.name}</span>
                   {server.id !== undefined && (
-                    <code className="mono text-[10px] text-zinc-600">{server.id}</code>
+                    <code className="mono text-2xs text-muted-foreground">{server.id}</code>
                   )}
-                  <span className="mono text-[10px] text-zinc-600">
+                  <span className="ml-auto text-2xs text-muted-foreground">
                     {server.tools.length} tool{server.tools.length === 1 ? '' : 's'}
                   </span>
                 </div>
 
-                <div className="mt-2 space-y-1">
-                  {server.tools.map((tool) => (
-                    <div key={tool.name} className="flex flex-wrap items-baseline gap-2">
-                      <span
-                        className={`mono rounded px-1 text-[10px] ${
-                          tool.policy === 'block'
-                            ? 'bg-rose-500/10 text-rose-300'
-                            : tool.policy === 'ask'
-                              ? 'bg-amber-500/10 text-amber-300'
-                              : 'bg-emerald-500/10 text-emerald-300'
-                        }`}
+                {server.tools.length === 0 ? (
+                  <p className="px-3 py-2 text-xs text-muted-foreground">
+                    No tools listed for this server.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-border">
+                    {server.tools.map((tool) => (
+                      <li
+                        key={tool.name}
+                        className="grid grid-cols-[4rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 px-3 py-1.5"
                       >
-                        {tool.policy}
-                      </span>
-                      <span className="mono text-[11px] text-zinc-300">{tool.name}</span>
-                      {/*
-                        The wire name is DERIVED, not reported — it appears in no
-                        API response, yet it is the only name the model sees and
-                        the only one a forced-call test can use.
-                      */}
-                      {tool.wire.name !== undefined ? (
-                        <code className="mono text-[10px] text-sky-400/70">{tool.wire.name}</code>
-                      ) : (
-                        <span className="text-[10px] text-zinc-600" title={tool.wire.note}>
-                          wire name not derivable
+                        <Chip tone={POLICY_TONE[tool.policy]} className="justify-center">
+                          {tool.policy}
+                        </Chip>
+                        <span className="mono truncate text-2xs text-foreground" title={tool.name}>
+                          {tool.name}
                         </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                        {/*
+                          The wire name is DERIVED, not reported — it appears in no
+                          API response, yet it is the only name the model sees and
+                          the only one a forced-call test can use.
+                        */}
+                        {tool.wire.name !== undefined ? (
+                          <code
+                            className="mono truncate text-2xs text-info-foreground"
+                            title={`Wire name: ${tool.wire.name}`}
+                          >
+                            {tool.wire.name}
+                          </code>
+                        ) : (
+                          <span className="text-2xs text-muted-foreground" title={tool.wire.note}>
+                            wire name not derivable
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             ))}
           </div>
 
-          <p className="mt-3 text-[10px] leading-relaxed text-zinc-600">
-            The blue name is the <strong>wire name</strong> — what the model is shown, and what a
-            refusal names. It is derived from the server name here because no
-            <em> listing </em> returns it: both MCP endpoints, the{' '}
-            <code className="mono">mcp_list_tools</code> item and{' '}
-            <code className="mono">mcp_call</code> all report the upstream name. It does reach
-            clients on the tool-call path though — a mixed turn returned{' '}
-            <code className="mono">huggingface__hub_repo_search</code> in{' '}
-            <code className="mono">tool_calls</code>, which is FINDINGS.md #9. Use it to force a
-            call to a blocked tool and see whether the refusal is{' '}
-            <code className="mono">policy_block</code> rather than{' '}
-            <code className="mono">unknown_tool</code>.
+          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+            The blue name is what the model sees. The gateway does not list it, so the lab works it
+            out from the server name. Use it to force a call to a blocked tool and check that the
+            refusal says <code className="mono">policy_block</code>.
           </p>
         </Card>
       )}
@@ -239,7 +291,7 @@ export function Connect(props: ConnectProps) {
           title="Gateway metrics"
           subtitle="GET /api/v1/metrics — the gateway's in-process counters"
         >
-          <Json value={result.metrics} maxHeight={240} />
+          <Json value={result.metrics} maxHeight={240} collapsedByDefault />
         </Card>
       )}
     </div>

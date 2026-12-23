@@ -28,15 +28,177 @@ export interface TargetRef {
   scheme: AuthScheme;
 }
 
+/*
+ * Web-local extensions of the client types.
+ *
+ * The engine is gaining workload identity (WIF) credentials, a `credential`
+ * stamp on every exchange and a usage-record lookup. The client package is
+ * changing in parallel, so the new fields are declared here as OPTIONAL
+ * additions rather than edits to its types: an engine that does not send them
+ * yet leaves them undefined, and every reader treats undefined as "not
+ * supported yet" instead of failing.
+ */
+
+/** Where a workload identity token comes from. `token` is a pasted raw token. */
+export type WifProvider = 'aws' | 'gcp' | 'azure' | 'token';
+
+export interface WifInfo {
+  provider: WifProvider;
+  audience: string | null;
+  subject: string | null;
+}
+
+/** A credential the engine holds: an API, management or admin key, or a WIF identity. */
+export type LabKey = Omit<LabKeyRef, 'kind'> & { kind: KeyKind | 'wif'; wif?: WifInfo };
+
+/** `usageLookup` says whether the engine can read this gateway's usage records. */
+export type LabTargetProfile = LabProfile & { usageLookup?: boolean };
+
+/** How an exchange was signed in. Absent on engines older than WIF support. */
+export interface CredentialInfo {
+  kind: 'api_key' | 'wif';
+  provider?: WifProvider;
+}
+
+export type LabExchange = Exchange & { credential?: CredentialInfo };
+
+/** A log row. `credentialKind` is null when no credential was presented. */
+export type LabExchangeSummary = ExchangeSummary & {
+  credentialKind?: CredentialInfo['kind'] | null;
+};
+
+/** A key the target bar can select: anything that signs a gateway call. */
+export function isCallKey(key: LabKey): boolean {
+  return key.kind === 'api' || key.kind === 'wif';
+}
+
+const WIF_PROVIDER_LABEL: Record<WifProvider, string> = {
+  aws: 'AWS',
+  gcp: 'GCP',
+  azure: 'Azure',
+  token: 'Token',
+};
+
+export function wifProviderLabel(provider: string | undefined): string {
+  return WIF_PROVIDER_LABEL[provider as WifProvider] ?? provider ?? 'Unknown';
+}
+
+/** "Signed in with" wording for an exchange's credential stamp. */
+export function credentialLabel(credential: CredentialInfo): string {
+  if (credential.kind === 'api_key') return 'API key';
+  if (credential.provider === 'token') return 'Pasted token';
+  return `${wifProviderLabel(credential.provider)} workload identity`;
+}
+
 export interface LabConfigResponse {
-  profiles: LabProfile[];
-  keys: LabKeyRef[];
+  profiles: LabTargetProfile[];
+  keys: LabKey[];
   defaults: { profileId: string; keyAlias: string | null };
   warnings: string[];
   envFile: string;
   envFileFound: boolean;
   historyLimit: number;
+  /**
+   * Installed version of each vendor SDK the engine can drive, by mode. `null`
+   * means not installed. Absent on an engine that predates the Python SDKs.
+   */
+  sdkVersions?: Partial<Record<SdkMode, string | null>>;
 }
+
+// ── Usage record (OTEL) ─────────────────────────────────────────────────────
+
+export type UsageLookupStatus = 'found' | 'pending' | 'not_recorded' | 'not_configured' | 'error';
+
+export interface UsageSpan {
+  timestamp: string | null;
+  durationMs: number | null;
+  statusCode: string | null;
+  statusMessage: string | null;
+  spanName: string | null;
+  endpoint: string | null;
+  provider: string | null;
+  requestModel: string | null;
+  responseModel: string | null;
+  httpStatus: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  costUsd: number | null;
+  authMethod: string | null;
+  attributes?: Record<string, string>;
+}
+
+export interface UsageCheck {
+  name: string;
+  ok: boolean | null;
+  expected: string | null;
+  actual: string | null;
+}
+
+export interface UsageLookupResult {
+  status: UsageLookupStatus;
+  message: string;
+  requestId: string | null;
+  table: string;
+  waitedMs: number;
+  span: UsageSpan | null;
+  checks?: UsageCheck[];
+}
+
+// ── Errors ──────────────────────────────────────────────────────────────────
+
+/** The engine could not build a workload identity token for the selected alias. */
+export const WIF_TOKEN_UNAVAILABLE = 'wif_token_unavailable';
+
+/**
+ * An error the engine answered with, as opposed to a network failure.
+ *
+ * Most engine errors are `{"error": "<sentence>"}`. Newer ones are
+ * `{"error": "<code>", "message": "<sentence>"}`, so when both are present the
+ * sentence is what a person reads and the code is what the UI branches on.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function errorFromBody(parsed: unknown, status: number, fallback: string): ApiError {
+  const body = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as {
+    error?: unknown;
+    message?: unknown;
+    detail?: unknown;
+  };
+  const code = typeof body.error === 'string' ? body.error : undefined;
+  const sentence = typeof body.message === 'string' ? body.message : undefined;
+  if (sentence !== undefined) return new ApiError(sentence, status, code);
+  if (code !== undefined) return new ApiError(code, status);
+  if (typeof body.detail === 'string') return new ApiError(body.detail, status);
+  return new ApiError(fallback, status);
+}
+
+async function readApiError(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  const fallback = `${res.status} ${res.statusText}`;
+  try {
+    return errorFromBody(JSON.parse(text), res.status, fallback);
+  } catch {
+    return new ApiError(text.length > 0 ? text : fallback, res.status);
+  }
+}
+
+/** Anything caught, as an Error the UI can show. */
+export function asError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+// ── Response shapes ─────────────────────────────────────────────────────────
 
 /** Preflight minus the exchange bodies — the log fetches those on demand. */
 export type PreflightResponse = Omit<PreflightResult, 'exchanges'> & { exchangeIds: string[] };
@@ -107,7 +269,7 @@ export interface McpBrowseResult {
 export interface RunsResponse {
   total: number;
   capacity: number;
-  exchanges: ExchangeSummary[];
+  exchanges: LabExchangeSummary[];
 }
 
 async function json<T>(input: string, init?: RequestInit): Promise<T> {
@@ -116,18 +278,13 @@ async function json<T>(input: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   });
   if (res.status === 204) return undefined as T;
-  if (!res.ok) {
-    const text = await res.text();
-    let message = `${res.status} ${res.statusText}`;
-    try {
-      const parsed = JSON.parse(text) as { error?: string; message?: string };
-      message = parsed.error ?? parsed.message ?? message;
-    } catch {
-      if (text.length > 0) message = text;
-    }
-    throw new Error(message);
-  }
+  if (!res.ok) throw await readApiError(res);
   return (await res.json()) as T;
+}
+
+/** An `error` frame from one of the relays, read the same way as an HTTP error body. */
+function relayError(parsed: unknown, fallback: string): ApiError {
+  return errorFromBody(parsed, 0, fallback);
 }
 
 /**
@@ -144,8 +301,8 @@ async function streamSurface(
   body: TargetRef & { surfaceId: string; body: unknown },
   handlers: {
     onChunk: (chunk: StreamChunk) => void;
-    onDone: (exchange: Exchange) => void;
-    onError: (message: string) => void;
+    onDone: (exchange: LabExchange) => void;
+    onError: (error: Error) => void;
     signal?: AbortSignal;
   },
 ): Promise<void> {
@@ -157,18 +314,11 @@ async function streamSurface(
   });
 
   if (!res.ok) {
-    const text = await res.text();
-    let message = `${res.status} ${res.statusText}`;
-    try {
-      message = (JSON.parse(text) as { error?: string }).error ?? message;
-    } catch {
-      if (text.length > 0) message = text;
-    }
-    handlers.onError(message);
+    handlers.onError(await readApiError(res));
     return;
   }
   if (res.body === null) {
-    handlers.onError('The relay returned no body.');
+    handlers.onError(new Error('The relay returned no body.'));
     return;
   }
 
@@ -178,10 +328,8 @@ async function streamSurface(
   const dispatch = (frames: StreamChunk[]): void => {
     for (const frame of frames) {
       if (frame.event === 'chunk') handlers.onChunk(frame.parsed as StreamChunk);
-      else if (frame.event === 'done') handlers.onDone(frame.parsed as Exchange);
-      else if (frame.event === 'error') {
-        handlers.onError((frame.parsed as { error?: string })?.error ?? 'Relay error');
-      }
+      else if (frame.event === 'done') handlers.onDone(frame.parsed as LabExchange);
+      else if (frame.event === 'error') handlers.onError(relayError(frame.parsed, 'Relay error'));
     }
   };
 
@@ -212,7 +360,7 @@ async function runScenarios(
     onStart: (s: { total: number; skippedSpending: number }) => void;
     onResult: (r: ScenarioResult) => void;
     onDone: (report: ScenarioReport) => void;
-    onError: (message: string) => void;
+    onError: (error: Error) => void;
     signal?: AbortSignal;
   },
 ): Promise<void> {
@@ -223,14 +371,7 @@ async function runScenarios(
     ...(handlers.signal !== undefined ? { signal: handlers.signal } : {}),
   });
   if (!res.ok || res.body === null) {
-    const text = await res.text();
-    let message = `${res.status} ${res.statusText}`;
-    try {
-      message = (JSON.parse(text) as { error?: string }).error ?? message;
-    } catch {
-      if (text.length > 0) message = text;
-    }
-    handlers.onError(message);
+    handlers.onError(await readApiError(res));
     return;
   }
 
@@ -242,9 +383,7 @@ async function runScenarios(
         handlers.onStart(f.parsed as { total: number; skippedSpending: number });
       else if (f.event === 'result') handlers.onResult(f.parsed as ScenarioResult);
       else if (f.event === 'done') handlers.onDone(f.parsed as ScenarioReport);
-      else if (f.event === 'error') {
-        handlers.onError((f.parsed as { error?: string })?.error ?? 'Suite error');
-      }
+      else if (f.event === 'error') handlers.onError(relayError(f.parsed, 'Suite error'));
     }
   };
   for (;;) {
@@ -294,6 +433,7 @@ export interface ScenarioSuiteInfo {
 
 export interface PromptCatalogue {
   mcpServerUrl: string;
+  /** Whatever the engine supports — not assumed to be only chat and responses. */
   surfaces: PromptSurfaceId[];
   cases: PromptCaseInfo[];
 }
@@ -315,7 +455,7 @@ export async function runPrompts(
     }) => void;
     onResult: (result: PromptResult) => void;
     onDone: () => void;
-    onError: (message: string) => void;
+    onError: (error: Error) => void;
     signal?: AbortSignal;
   },
 ): Promise<void> {
@@ -326,14 +466,7 @@ export async function runPrompts(
     ...(handlers.signal !== undefined ? { signal: handlers.signal } : {}),
   });
   if (!res.ok || res.body === null) {
-    const text = await res.text();
-    let message = `${res.status} ${res.statusText}`;
-    try {
-      message = (JSON.parse(text) as { error?: string }).error ?? message;
-    } catch {
-      if (text.length > 0) message = text;
-    }
-    handlers.onError(message);
+    handlers.onError(await readApiError(res));
     return;
   }
 
@@ -351,9 +484,7 @@ export async function runPrompts(
         );
       } else if (f.event === 'result') handlers.onResult(f.parsed as PromptResult);
       else if (f.event === 'done') handlers.onDone();
-      else if (f.event === 'error') {
-        handlers.onError((f.parsed as { error?: string })?.error ?? 'Prompt run error');
-      }
+      else if (f.event === 'error') handlers.onError(relayError(f.parsed, 'Prompt run error'));
     }
   };
   for (;;) {
@@ -378,14 +509,20 @@ export const api = {
   config: () => json<LabConfigResponse>('/api/config'),
 
   addProfile: (body: { label: string; baseUrl: string }) =>
-    json<LabProfile>('/api/targets/profiles', { method: 'POST', body: JSON.stringify(body) }),
+    json<LabTargetProfile>('/api/targets/profiles', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   removeProfile: (id: string) =>
     json<void>(`/api/targets/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  /** The pasted secret goes over loopback once and is never returned. */
-  addKey: (body: { alias: string; secret: string; kind: KeyKind }) =>
-    json<LabKeyRef & { warning?: string }>('/api/targets/keys', {
+  /**
+   * The pasted secret goes over loopback once and is never returned. For kind
+   * `wif` the secret is a raw workload identity token.
+   */
+  addKey: (body: { alias: string; secret: string; kind: KeyKind | 'wif' }) =>
+    json<LabKey & { warning?: string }>('/api/targets/keys', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -405,7 +542,7 @@ export const api = {
 
   /** The one call that spends money. Body is forwarded verbatim. */
   callSurface: (body: TargetRef & { surfaceId: string; body: unknown }) =>
-    json<Exchange>('/api/exchange', { method: 'POST', body: JSON.stringify(body) }),
+    json<LabExchange>('/api/exchange', { method: 'POST', body: JSON.stringify(body) }),
 
   streamSurface,
 
@@ -452,7 +589,7 @@ export const api = {
 
   /** Probe one registered MCP server with its stored credential, server-side. */
   mcpTest: (body: TargetRef & { server: string }) =>
-    json<Exchange>('/api/mcp/test', { method: 'POST', body: JSON.stringify(body) }),
+    json<LabExchange>('/api/mcp/test', { method: 'POST', body: JSON.stringify(body) }),
 
   /** Servers and tools this key can see. Free. */
   mcpBrowse: (body: TargetRef) =>
@@ -460,7 +597,11 @@ export const api = {
 
   /** tools/list over the Streamable-HTTP aggregate, as an MCP client would. */
   mcpAggregate: (body: TargetRef) =>
-    json<Exchange>('/api/mcp/aggregate', { method: 'POST', body: JSON.stringify(body) }),
+    json<LabExchange>('/api/mcp/aggregate', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** Call one MCP tool through the gateway, no model involved. The tool really runs. */
+  mcpCall: (body: TargetRef & { server: string; name: string; arguments: unknown }) =>
+    json<LabExchange>('/api/mcp/call', { method: 'POST', body: JSON.stringify(body) }),
 
   runScenarios,
 
@@ -470,5 +611,16 @@ export const api = {
 
   runs: (limit = 50) => json<RunsResponse>(`/api/runs?limit=${limit}`),
 
-  exchange: (id: string) => json<Exchange>(`/api/runs/${id}`),
+  exchange: (id: string) => json<LabExchange>(`/api/runs/${id}`),
+
+  /**
+   * The gateway's usage record (OTEL span) for one exchange. Read only — the
+   * engine queries ClickHouse and writes nothing. It waits briefly for the
+   * record to land, so this can take a few seconds.
+   */
+  usageLookup: (exchangeId: string) =>
+    json<UsageLookupResult>('/api/usage/lookup', {
+      method: 'POST',
+      body: JSON.stringify({ exchangeId }),
+    }),
 };

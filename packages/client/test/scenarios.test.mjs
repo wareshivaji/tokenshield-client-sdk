@@ -1,4 +1,16 @@
-import { checkExpectation, evaluateScenario, reportToMarkdown, tally } from '../dist/index.js';
+import {
+  checkExpectation,
+  evaluateScenario,
+  readOutput,
+  readUsage,
+  reportToMarkdown,
+  runWithSdk,
+  sdkModesFor,
+  SUITES,
+  surfaceById,
+  SURFACES,
+  tally,
+} from '../dist/index.js';
 import { createSuite } from './_harness.mjs';
 
 const { check, done } = createSuite('scenarios');
@@ -276,5 +288,185 @@ const md = reportToMarkdown({
 check('markdown names every target row', md.includes('| Mumbai |'), true);
 check('markdown explains what a landmine row means', md.includes('landmine-present'), true);
 check('markdown explains inconclusive', md.includes('inconclusive'), true);
+
+// ── /v1/messages, back in scope 2026-12-23 ──────────────────────────────────
+//
+// Answers recorded from the gateway's source: Anthropic's body relayed by
+// internal/proxy/messages.go, the auth middleware's OpenAI-envelope 401, and
+// the Messages handler's own Anthropic-envelope refusals.
+
+check(
+  'the surface table lists messages right after responses',
+  SURFACES.map((s) => s.id),
+  ['chat.completions', 'responses', 'messages', 'mcp.servers', 'mcp.aggregate'],
+);
+check('messages is the anthropic family on /v1/messages', [surfaceById('messages')?.family, surfaceById('messages')?.path], [
+  'anthropic',
+  '/v1/messages',
+]);
+check(
+  'the messages sample carries the required max_tokens',
+  surfaceById('messages')?.sample('claude-haiku-4-5', 'hi'),
+  { model: 'claude-haiku-4-5', messages: [{ role: 'user', content: 'hi' }], max_tokens: 128 },
+);
+check('the Anthropic SDK, Node and Python, is offered on messages', sdkModesFor('messages'), [
+  'raw',
+  'anthropic-sdk',
+  'anthropic-python',
+]);
+check('chat and responses offer the OpenAI SDK only, Node and Python', [sdkModesFor('chat.completions'), sdkModesFor('responses')], [
+  ['raw', 'openai-sdk', 'openai-python'],
+  ['raw', 'openai-sdk', 'openai-python'],
+]);
+check('the MCP endpoints offer no vendor SDK', [sdkModesFor('mcp.servers'), sdkModesFor('mcp.aggregate')], [
+  ['raw'],
+  ['raw'],
+]);
+
+const messageOk = {
+  id: 'msg_01',
+  type: 'message',
+  role: 'assistant',
+  content: [{ type: 'text', text: 'pong' }],
+  stop_reason: 'end_turn',
+  usage: { input_tokens: 12, output_tokens: 4 },
+};
+check('messages output is read from text blocks', readOutput('messages', messageOk), { text: 'pong', finishReason: 'end_turn' });
+check(
+  'a tool-only turn says so',
+  readOutput('messages', { content: [{ type: 'tool_use', id: 't', name: 'x', input: {} }], stop_reason: 'tool_use' }),
+  { note: '1 tool_use block(s), no text.', finishReason: 'tool_use' },
+);
+check('messages usage is input + output', [readUsage(messageOk)?.input, readUsage(messageOk)?.output, readUsage(messageOk)?.total], [12, 4, 16]);
+
+const suiteOf = (id) => SUITES.find((s) => s.id === id);
+const scenarioOf = (suiteId, id) => suiteOf(suiteId)?.scenarios.find((s) => s.id === id);
+check(
+  'the messages suite holds two free refusals and one call',
+  suiteOf('messages')?.scenarios.map((s) => [s.id, s.spends]),
+  [
+    ['messages-auth-401', false],
+    ['messages-unknown-model', false],
+    ['messages-basic', true],
+  ],
+);
+check('responses-smart-router is appended, not inserted', suiteOf('surfaces')?.scenarios.at(-1)?.id, 'responses-smart-router');
+check(
+  'the Messages bodies send max_tokens and the run model',
+  scenarioOf('messages', 'messages-basic')?.body({ model: 'm', embedModel: 'e' }),
+  { model: 'm', max_tokens: 16, messages: [{ role: 'user', content: 'Reply with exactly: pong' }] },
+);
+
+const authOn = (body) =>
+  evaluateScenario(scenarioOf('messages', 'messages-auth-401'), 'messages', exchange({ status: 401, body, verdict: 'auth', envelope: body.type === 'error' ? 'anthropic' : 'openai' }), 'T');
+check(
+  'messages-auth-401: the OpenAI-envelope 401 is the F-18 landmine, still present',
+  authOn({ error: { message: 'missing api key', type: 'authentication_error', param: null, code: 'missing_api_key' } }).outcome,
+  'landmine-present',
+);
+check(
+  'messages-auth-401: an Anthropic-envelope 401 would mean it moved',
+  authOn({ type: 'error', error: { type: 'authentication_error', message: 'missing api key' } }).outcome,
+  'landmine-changed',
+);
+for (const [status, type, message] of [
+  [400, 'invalid_request_error', 'model is not available: no-such-model-in-any-catalogue'],
+  [403, 'permission_error', 'Model not allowed for this API key: no-such-model-in-any-catalogue'],
+]) {
+  const body = { type: 'error', error: { type, message } };
+  check(
+    `messages-unknown-model passes on the recorded ${String(status)}`,
+    checkExpectation(scenarioOf('messages', 'messages-unknown-model').expect, exchange({ status, body, envelope: 'anthropic' })),
+    [],
+  );
+}
+check(
+  'messages-basic passes on a real-shaped answer',
+  checkExpectation(scenarioOf('messages', 'messages-basic').expect, exchange({ status: 200, body: messageOk, headers: { 'x-request-id': 'r' } })),
+  [],
+);
+check(
+  'messages-basic fails on a chat-shaped 200',
+  checkExpectation(
+    scenarioOf('messages', 'messages-basic').expect,
+    exchange({ status: 200, body: { choices: [{ message: { content: 'pong' } }], usage: { total_tokens: 3 } }, headers: { 'x-request-id': 'r' } }),
+  ).includes('missing content.0.text'),
+  true,
+);
+check(
+  'responses-smart-router passes on the recorded 404',
+  checkExpectation(
+    scenarioOf('surfaces', 'responses-smart-router').expect,
+    exchange({
+      status: 404,
+      verdict: 'not-found',
+      envelope: 'openai',
+      body: { error: { message: 'model is not available: smart-router', type: 'not_found_error', param: 'model', code: 'model_not_found' } },
+    }),
+  ),
+  [],
+);
+
+// ── the vendor SDKs, pointed at a recorded gateway ──────────────────────────
+//
+// `runWithSdk` is what the probe runs for /api/compare. The global fetch is
+// swapped for a recorder, so the REAL `@anthropic-ai/sdk` and `openai` packages
+// build the request and read the answer, and nothing leaves the process.
+
+const realFetch = globalThis.fetch;
+async function withRecordedGateway(status, body, run) {
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), method: init?.method, headers: { ...init?.headers }, body: init?.body });
+    return new globalThis.Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json', 'x-request-id': 'req-1' },
+    });
+  };
+  try {
+    return { outcome: await run(), seen };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+const FAKE_KEY = 'cg-ak-FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEABCD';
+const init = { baseUrl: 'http://gateway.test/', secret: FAKE_KEY, maxRetries: 0 };
+const messagesBody = { model: 'claude-haiku-4-5', max_tokens: 16, messages: [{ role: 'user', content: 'Reply with exactly: pong' }] };
+
+{
+  const { outcome, seen } = await withRecordedGateway(200, messageOk, () =>
+    runWithSdk('anthropic-sdk', 'messages', messagesBody, init),
+  );
+  check('anthropic-sdk: the call succeeds and returns the message', [outcome.ok, outcome.result?.content?.[0]?.text], [true, 'pong']);
+  check('anthropic-sdk: it posts to /v1/messages', [seen[0]?.method, seen[0]?.url], ['POST', 'http://gateway.test/v1/messages']);
+  check('anthropic-sdk: the key travels as x-api-key, not bearer', [seen[0]?.headers['x-api-key'] === FAKE_KEY, 'authorization' in seen[0].headers], [true, false]);
+  check('anthropic-sdk: the SDK adds anthropic-version itself', seen[0]?.headers['anthropic-version'], '2023-06-01');
+  check('anthropic-sdk: the body reaches the wire unchanged', JSON.parse(seen[0]?.body), messagesBody);
+  check('anthropic-sdk: the recorded attempt masks the key', outcome.attempts[0]?.requestHeaders['x-api-key']?.includes(FAKE_KEY), false);
+}
+{
+  const { outcome } = await withRecordedGateway(
+    401,
+    { error: { message: 'missing api key', type: 'authentication_error', param: null, code: 'missing_api_key' } },
+    () => runWithSdk('anthropic-sdk', 'messages', messagesBody, init),
+  );
+  check('anthropic-sdk: a 401 is a typed AuthenticationError', [outcome.ok, outcome.failure?.name, outcome.failure?.status], [
+    false,
+    'AuthenticationError',
+    401,
+  ]);
+  check('anthropic-sdk: in the OpenAI envelope it reads no Anthropic error type (F-18)', outcome.failure?.type, undefined);
+}
+{
+  const chatOk = { id: 'c', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }] };
+  const chatBody = { model: 'm', messages: [{ role: 'user', content: 'hi' }], max_tokens: 16 };
+  const { outcome, seen } = await withRecordedGateway(200, chatOk, () => runWithSdk('openai-sdk', 'chat.completions', chatBody, init));
+  check('openai-sdk: chat still posts to /v1/chat/completions with a bearer key', [
+    outcome.ok,
+    seen[0]?.url,
+    seen[0]?.headers['authorization'] === `Bearer ${FAKE_KEY}`,
+  ], [true, 'http://gateway.test/v1/chat/completions', true]);
+  check('openai-sdk: and its body is unchanged', JSON.parse(seen[0]?.body), chatBody);
+}
 
 done();

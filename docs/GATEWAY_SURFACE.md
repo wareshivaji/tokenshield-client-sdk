@@ -4,6 +4,16 @@ Read from `~/Cloudgov/cloudgov-ai-gateway` source on **2026-08-26**, branch
 `feature/per-key-mcp-tool-policy`. This is the contract the SDK is written against. When
 something here turns out to be wrong, fix it here first, then fix the code.
 
+> **Re-read 2026-12-23** against gateway branch `feature/otel-usage-chat`. Sections 1–4 are
+> rewritten to today's gateway; 5b–5d are kept as the dated measurements they are. What changed
+> for a client: `/v1/messages` is a tested surface again and is smart-routed; vector stores and
+> `/v1/guardrails/check` are new routes; `ExposeHeaders` is now set (but still hides every header
+> the lab reads); the budget headers gained team and grant scopes; guardrail blocks now say which
+> rule fired; workload identity (WIF) tokens are accepted on every `/v1` route; and a stream that
+> fails after it opens says so in a frame. The lab's readers for all of this are
+> `engine/signal.py` and `engine/classify.py` in the engine repo — the TypeScript `classify.ts`
+> and `signal.ts` this page used to point at were deleted on 2026-09-08.
+
 > **Re-read 2026-08-31** against gateway branch `feature/responses-api-mcp-tools`. Routes are
 > unchanged; the changes are behavioural. Now confirmed present: per-key MCP entitlement
 > (`ScopeForKey`, `mcpAccess` ALL/NONE/SELECTED, failing **open** on an unrecognised mode), a
@@ -28,7 +38,11 @@ Base URLs:
 | Prod Mumbai | `https://gateway-mumbai.cloudgov.ai` |
 
 Auth: `Authorization: Bearer cg-ak-…` **or** `x-api-key: cg-ak-…`. Both work on every `/v1`
-route; clients in the wild use both, so the lab records which one was used.
+route; clients in the wild use both, so the lab records which one was used. The two are not
+symmetric (`internal/auth/middleware.go`): with an `x-api-key` present, a Bearer value is treated
+as the customer's **provider** key and passed upstream; a Bearer that is a JWT next to an
+`x-api-key` is refused as `ambiguous_credentials`. A Bearer JWT alone is a developer's federated
+sign-in; a workload identity token (§4b) is accepted in either header.
 
 ---
 
@@ -38,24 +52,51 @@ route; clients in the wild use both, so the lab records which one was used.
 
 Registered in `internal/proxy/handler.go: RegisterRoutes` and `internal/proxy/messages.go`.
 
+The chain, in order (`cmd/gateway/main.go`): auth → IP allowlist → per-key RPM limit → **org
+model aliases** (rewrites an alias to the first target the key may use) → provider binding →
+budget → input guardrail. Every route below inherits it.
+
 **OpenAI surface**
 
-| Method | Path |
-|---|---|
-| POST | `/v1/chat/completions` |
-| POST | `/v1/completions` |
-| POST | `/v1/embeddings` |
-| POST | `/v1/responses` |
-| GET | `/v1/models` |
-| POST | `/v1/tokens/count` |
-| POST | `/v1/moderations` |
+| Method | Path | Lab |
+|---|---|---|
+| POST | `/v1/chat/completions` | tested; smart-routed |
+| POST | `/v1/completions` | |
+| POST | `/v1/embeddings` | |
+| POST | `/v1/responses` | tested; **not** smart-routed (§4c) |
+| GET | `/v1/models` | preflight |
+| POST | `/v1/tokens/count` | instrument (free allowlist probe) |
+| POST | `/v1/moderations` | |
 
-**Anthropic surface** — same middleware, *different error envelope*
+**Anthropic surface** — same middleware, *different error envelope* (`internal/proxy/messages.go`)
 
-| Method | Path |
-|---|---|
-| POST | `/v1/messages` |
-| POST | `/v1/messages/count_tokens` |
+| Method | Path | Lab |
+|---|---|---|
+| POST | `/v1/messages` | tested since 2026-12-23; smart-routed |
+| POST | `/v1/messages/count_tokens` | 404 for the router name, so clients estimate locally |
+
+Body `{model, max_tokens, messages}`, `max_tokens` required. Claude clients send `x-api-key` and
+`anthropic-version: 2023-06-01`; Bearer works too, and a missing `anthropic-version` is filled in
+with the provider default (`forwardAnthropicHeaders`). Served only by the `anthropic` and
+`bedrock` providers: any other model is refused 400. Output is `content[]` blocks with
+`stop_reason`; usage is `input_tokens`/`output_tokens`. Streams are Anthropic's own events,
+relayed untouched — `message_start`, `content_block_start/delta/stop`, `message_delta`,
+`message_stop`, `ping` — with no `[DONE]`, and `event: error` on a failure after the stream
+opened. Claude Code posts to `/v1/messages?beta=true`; the query is carried upstream.
+
+**Vector stores** (`internal/proxy/handler_vectorstores.go`)
+
+`GET /v1/vector_stores` · `POST /v1/vector_stores` · `GET /v1/vector_stores/:id` ·
+`POST /v1/vector_stores/:id/search` · `GET /v1/vector_stores/:id/files` ·
+`POST /v1/vector_stores/:id/files`. Creating one can be refused 403
+`vector_store_create_not_allowed`. A chat request naming stores is grounded on them and reports
+what it used in the `X-TokenShield-*` headers (§2).
+
+**Guardrail check** — `POST /v1/guardrails/check` (`internal/server/guardrail_routes.go`)
+
+"Is this text safe to act on?" for agent steps. Body `{content, checks[], orgGuardrails,
+direction}`; answer `{blocked, violations[], guardrailName, checked[], orgGuardrailCount,
+truncated}`. Same key auth, its own rate limit, no provider call.
 
 **Files**
 
@@ -70,7 +111,9 @@ Registered in `internal/proxy/handler.go: RegisterRoutes` and `internal/proxy/me
 
 `GET /v1/mcp/servers` · `POST /v1/mcp/servers/test` · `GET /v1/mcp/tools` ·
 `POST /v1/mcp/tools/call` · `POST /v1/mcp` (aggregate, Streamable HTTP) ·
-`POST /v1/mcp/:server/mcp` · `DELETE` on both · `POST /v1/mcp/test` · `POST /v1/mcp/request`
+`POST /v1/mcp/:server/mcp` · `DELETE` on both · `POST /v1/mcp/test` · `POST /v1/mcp/request` ·
+`POST /v1/mcp/oauth/discover` · `POST /v1/mcp/oauth/:server/authorize` (PKCE consent; its
+callback is mounted unauthenticated)
 
 ### Unauthenticated / ops
 
@@ -92,26 +135,41 @@ shown once.
 ### Admin — `x-admin-key`
 
 `GET /api/v1/admin/cache` · `POST /api/v1/admin/cache/clear` · `…/evict` · `…/refresh` ·
-`…/refresh/:orgID` · `POST /api/v1/admin/mcp/test`
+`…/refresh/:orgID` · `POST /api/v1/admin/mcp/test` · `POST /api/v1/admin/vector-stores/test` ·
+`POST /api/v1/admin/workload-identity/check`
 
 ---
 
 ## 2. Response signal
 
-Headers the gateway sets. **A browser cannot read any of these** — `AllowOrigins` is `*` but
-`ExposeHeaders` is never set (`internal/server/server.go`), so only the six CORS-safelisted
-response headers reach page JavaScript. This is why the lab has a backend.
+Headers the gateway sets, and the field `engine/signal.py` puts each one in.
 
-| Header | Meaning |
-|---|---|
-| `X-Request-ID` | per-request correlation id; the join key into ClickHouse usage rows and the Traces page |
-| `X-Organization-ID` | resolved org |
-| `X-Budget-{Limit,Spend,Warning}` | request-scope budget |
-| `X-Key-Budget-*`, `X-User-Budget-*`, `X-Group-Budget-*` | the other three budget scopes |
-| `Retry-After` | seconds, on rate-limit rejections |
-| `x-should-retry` | `false` on spend rejections, so Claude clients stop retrying |
-| `x-tokenshield-guardrail-ms` | guardrail check cost |
-| `Mcp-Session-Id` | Streamable-HTTP MCP session |
+**A browser still cannot read most of these.** `AllowOrigins` is `*`, and `ExposeHeaders` is now
+set (`internal/server/server.go:116-129`) — but it lists only the seven opt-in `x-mcp-debug-*`
+headers and the three `X-TokenShield-*` retrieval headers. `X-Request-ID`, every budget header,
+the MCP tool counts, `Retry-After`, `x-should-retry` and `x-tokenshield-guardrail-ms` remain
+invisible to page JavaScript, which is still why the lab has a backend.
+
+| Header | Lab field | Meaning |
+|---|---|---|
+| `X-Request-ID` | `requestId` | per-request correlation id; the join key into the usage rows and the Traces page |
+| `X-Organization-ID` | `organizationId` | resolved org |
+| `X-Budget-{Limit,Spend,Warning}` | `budget.org` | the **organization** budget (`internal/budget/middleware.go:245-256`). The lab called this the "request" scope until 2026-12-23; there is no per-request budget |
+| `X-Team-Budget-*` | `budget.team` | the key's team (`:329-341`) |
+| `X-Group-Budget-*` | `budget.group` | the key's group (`:403-415`) |
+| `X-User-Budget-*` | `budget.user` | the person behind the key |
+| `X-User-Budget-{Base,Granted,Grant-Expires}` | `budget.user.{base,granted,grantExpires}` | base + manager grants = the limit, and when the soonest grant runs out. Only sent when a grant exists (`:510-513`) |
+| `X-Key-Budget-*` | `budget.key` | the key's own cap |
+| `Retry-After` | `retryAfterSeconds` | seconds, on RPM rejections |
+| `x-should-retry` | `shouldRetry` | `false` on spend rejections, so Claude clients stop retrying |
+| `x-tokenshield-guardrail-ms` | `guardrailMs` | input guardrail check cost |
+| `Mcp-Session-Id` | `mcpSessionId` | Streamable-HTTP MCP session |
+| `X-Mcp-Tool-Calls`, `X-Mcp-Tool-Errors` | `mcpToolCalls`, `mcpToolErrors` | the gateway's own tool loop on a **non-streaming** chat answer; absent when no tool ran (`internal/proxy/handler_mcp.go:258`) |
+| `X-TokenShield-Vector-Stores` | `vectorStores` (list) | which stores grounded the answer — **browser-readable** |
+| `X-TokenShield-Retrieved-Chunks`, `-Retrieval-Errors` | `retrievedChunks`, `retrievalErrors` | how much was retrieved and how many store searches failed — **browser-readable** |
+
+Budget headers are written in the order the scopes are checked (org → team → group → user →
+key), each only when that scope has a limit, rounded to 2 decimal places (FINDINGS F-17).
 
 ---
 
@@ -132,38 +190,126 @@ Budget rejections add `spend_usd`, `limit_usd`, `period`, `budget_name`, `cloud_
 Type constants: `insufficient_quota`, `permission_error`, `invalid_request_error`,
 `authentication_error`, `not_found_error`, `rate_limit_error`, `api_error`.
 
-**Anthropic-shaped** (`internal/apierror/anthropic.go`) — on `/v1/messages*`:
+**Anthropic-shaped** (`internal/apierror/anthropic.go`, `sendAnthropicError` in
+`internal/proxy/messages.go`) — on `/v1/messages*`, from the Messages handler itself, budget
+rejections (`SendQuota`) and the alias middleware:
 
 ```json
 { "type": "error", "error": { "type": "billing_error", "message": "…", "budget_name": "…" } }
 ```
 
-**Flat** — the legacy shape OpenAI SDKs cannot parse. Still emitted by handlers that predate
-`apierror`, and by two paths that matter:
+**But not on auth failures.** The auth middleware answers every `/v1` path through
+`apierror.SendError`, so a missing or bad key on `/v1/messages` comes back **OpenAI-shaped**,
+and the Anthropic SDK raises an `AuthenticationError` with no type and no code. The same goes for
+the IP allowlist (flat) and the RPM limiter (flat). FINDINGS F-18; scenario `messages-auth-401`.
+
+**Flat** — the shape OpenAI SDKs cannot parse. Emitted by handlers that predate `apierror` and by
+these paths, which matter:
 
 ```json
-{ "error": "guardrail_violation", "message": "Request blocked by content guardrails",
-  "guardrailName": "…", "violations": [ … ], "overheadMs": 3 }
+{ "error": "guardrail_violation",
+  "message": "Request blocked by content guardrails. Guardrail \"No PII\" (PII Detection) found an email address in the latest message.",
+  "guardrailName": "No PII", "guardrailType": "PII_DETECTION", "violations": [ … ], "overheadMs": 3 }
+```
+
+That is an **input** block (`internal/guardrail/middleware.go:131-138`). Since 2026-12-14 the
+`message` names the guardrail, its type and where the content was — never the matched text
+(`block_message.go`); the first sentence is the one clients always got. `guardrailType` is one of
+`PII_DETECTION`, `CONTENT_MODERATION`, `PROMPT_INJECTION`, `CUSTOM_CODE`. An **output** block —
+the model ran and was billed, its answer withheld — is `OutputBlockBody`: the same fields with a
+"Response blocked…" message and **no `overheadMs`**; each violation carries a `direction`.
+
+```json
+{ "error": "ip_not_allowed", "message": "Your IP address is not allowed" }
 ```
 
 ```json
 { "error": "rate limit exceeded", "retry_after_seconds": 54 }
 ```
 
+**Inside a stream.** Once a stream has answered 200 the status is spent, so a later failure is a
+frame, and the lab reads it (`classify_stream`):
+
+| Where | Frame |
+|---|---|
+| chat, provider failure | `data: {"error":"stream_error","message":"…"}` (`streaming.go:279`) |
+| chat, output guardrail | `data: {OutputBlockBody}` then `data: [DONE]` |
+| chat, MCP loop | `data: {"error":"<code>","message":"…"}` then `data: [DONE]` (`handler_mcp.go writeError`) |
+| Responses, provider failure | `event: error` + `{"error":"stream_error","message":"…"}` (`streaming_responses.go:283`) |
+| Responses, output guardrail | `event: error` + `{OutputBlockBody}` then `data: [DONE]` |
+| Responses, MCP loop | `event: error` + `{"error":"mcp_loop_error","message":"…"}` |
+| Messages | `event: error` + `{"type":"error","error":{"type":"…","message":"…"}}` (`messages.go:833`) |
+
+None of these is OpenAI's own stream error shape (FINDINGS LM-5).
+
 ---
 
 ## 4. Ambiguities the classifier resolves
 
-These cost real debugging time before; `packages/client/src/classify.ts` encodes them.
+These cost real debugging time before; `engine/classify.py` in the engine repo encodes them.
 
 | Looks like | Actually | Tell |
 |---|---|---|
 | 429 | spend cap | `type: insufficient_quota` / `billing_error`, or `budget_name` present |
 | 429 | per-minute RPM limiter (default 60) | flat `{"error":"rate limit exceeded","retry_after_seconds":N}` |
-| 403 | key has no credential for that provider | `no_credential_for_provider` |
-| 403 | `allowedModels` gate, rejected *before* any provider call | `model_not_allowed_for_key` |
+| 403 | key has no credential for that provider | `no_credential_for_provider`, or the binding's `provider_budget_missing` |
+| 403 | the **key's** `allowedModels` gate, before any provider call | `model_not_allowed_for_key` |
+| 403 | the **organization's** settings | `model_not_allowed`, `model_disabled_by_org`, `gateway_disabled` |
+| 403 | IP allowlist | flat `ip_not_allowed` — matched on the code, not on the letters "ip" |
 | **400** | **guardrail block** | flat envelope with `error: "guardrail_violation"` — note it is 400, not 403 |
-| 400 | genuinely malformed request | no guardrail marker |
+| 400 / 403 | a credential that cannot be used, not a bad body | the identity codes below |
+| 400 | genuinely malformed request | no guardrail marker, no identity code |
+| 503 | a store the gateway depends on is down | `budget_store_unavailable`, `auth_provider_unavailable` — an outage, not a cap and not a bad key |
+
+**Every code, and the lab's verdict for it** (read 2026-12-23):
+
+| Code | Status | Where | Lab verdict |
+|---|---|---|---|
+| `missing_api_key`, `invalid_api_key`, `api_key_expired` | 401 | `internal/auth/middleware.go` | `auth` |
+| `invalid_identity_token`, `expired_key`, `federated_access_disabled` | 401 | auth, `internal/workload/resolver.go` | `auth` |
+| `ambiguous_credentials` | 400 | auth middleware | `auth` |
+| `key_owner_inactive` | 403 | auth middleware (owner disabled or left the directory) | `auth` |
+| `jwt_key_mapping_required`, `ambiguous_jwt_key_mapping` | 403 | workload resolver | `auth` |
+| `sso_policy_required`, `sso_policy_unavailable` | 403 | `internal/identity/sso_policy.go` | `auth` |
+| `auth_provider_unavailable` | 503 | identity / workload | `server-error` |
+| `ip_not_allowed` | 403 | `internal/ipallow/middleware.go` (flat) | `ip-blocked` |
+| `model_not_allowed_for_key` | 403 | `internal/proxy/handler.go:382` | `model-denied` |
+| `alias_no_usable_model` | 403 | `internal/alias/middleware.go:251-262` (Anthropic envelope on Messages) | `model-denied` |
+| `model_not_allowed`, `model_disabled_by_org`, `gateway_disabled` | 403 | `internal/proxy/handler.go:571-600` | `org-policy` (new 2026-12-23) |
+| `no_credential_for_provider`, `provider_budget_missing` | 403 | handler, `internal/binding/middleware.go` | `no-credential` |
+| `model_not_found` | 404 | handler (Messages says 400 "model is not available") | `not-found` |
+| `smart_routing_unresolved` | 400 | `internal/proxy/handler.go:582` | `bad-request` |
+| `budget_exceeded` (org), `team_budget_exceeded`, `group_budget_exceeded`, `user_budget_exceeded`, `key_budget_exceeded`, `no_budget` | 429 `insufficient_quota` | `internal/budget/middleware.go` | `budget` |
+| `budget_store_unavailable` | 503 `insufficient_quota` | budget middleware, fails closed | `server-error` |
+| `guardrail_violation` | 400 flat, or a stream frame | guardrail middleware, `block_message.go` | `guardrail`, with `guardrailName`, `guardrailType`, `guardrailStage` (`input`/`output`) |
+| `stream_error`, `mcp_loop_error`, an Anthropic `event: error` | stream frame after a 200 | `streaming*.go`, `messages.go` | `server-error`, detail "Stream broke after it started: …" |
+
+## 4b. Workload identity (WIF) credentials
+
+A workload signs in with a short-lived identity token instead of a `cg-ak-` key, in either
+`Authorization: Bearer` or `x-api-key` (`internal/auth/workload.go`). The gateway recognises three
+forms by shape, before verifying anything:
+
+| Form | Looks like |
+|---|---|
+| AWS | `ts-aws-v1.…` |
+| Azure | `ts-azure-v1.…` |
+| Google | a Google ID token (issuer `accounts.google.com`) whose `aud` starts with `tokenshield:org:` — `tokenshield:org:ts_…` |
+
+Any other JWT is a developer's federated sign-in, not a workload. The token maps through the org's
+JWT key mappings to an API key, and the call then runs as that key — same budgets, same owner
+check. Sending a workload token and a different value in the other header is
+`ambiguous_credentials`; a token with no mapping is `jwt_key_mapping_required`.
+
+## 4c. Smart routing, by surface
+
+A request naming the router model (`smart-router` unless the org renamed it) is routed only on
+**`/v1/chat/completions`** and, since 2026-12-14, **`/v1/messages`**. On Messages only Claude
+models are candidates; a tier without one falls to the default, and with no Claude model left the
+answer is 400 "Smart routing found no Claude model to use". A Messages session keeps its model
+across turns (one hour idle) and only moves **up** a tier. On **`/v1/responses`** the name is not
+routed at all: it is resolved as an ordinary model and refused **404 `model_not_found`** — scenario
+`responses-smart-router`.
 
 ---
 
@@ -172,12 +318,14 @@ These cost real debugging time before; `packages/client/src/classify.ts` encodes
 | Gateway package | Feature | How the client sees it |
 |---|---|---|
 | `auth` | `cg-ak-` key, allowedModels | 401 / 403 `model_not_allowed_for_key` |
-| `ipallow` | per-key IP/CIDR allowlist | 403 before any provider call |
+| `ipallow` | per-key IP/CIDR allowlist | flat 403 `ip_not_allowed` before any provider call |
 | `ratelimit` | per-key + per-org RPM | flat 429 + `retry_after_seconds` |
 | `binding` | per-key provider/account budgets | 403 `no_credential_for_provider`, spend attribution |
-| `budget` | key/user/group/org caps + warnings | `X-*-Budget-*` headers, then 429 |
-| `guardrail` | prompt injection, custom code, PII | 400 flat envelope, `x-tokenshield-guardrail-ms`; mid-stream blocks |
-| `routing` / `smartrouting` | alias → provider; tier classifier | which model actually answered |
+| `budget` | org/team/group/user/key caps + warnings, manager grants | `X-*-Budget-*` headers, then 429; 503 when the spend store is down |
+| `guardrail` | prompt injection, custom code, PII, moderation | 400 flat envelope naming the rule and `guardrailType`, `x-tokenshield-guardrail-ms`; output blocks in streams |
+| `routing` / `smartrouting` / `alias` | org model aliases; tier classifier on chat + messages | which model actually answered; 403 `alias_no_usable_model` |
+| `vectorstore` | retrieval grounding | `X-TokenShield-*` headers, `search_results` in the answer |
+| `auth` / `workload` / `identity` | API keys, federated SSO, workload identity tokens | 401/403 identity codes (§4), 503 `auth_provider_unavailable` |
 | `precache` / `cache` | response + config caching | latency delta; staleness after a config edit |
 | `resilience` | retry, failover, circuit breaker | two usage rows for one request; model swap |
 | `mcp` | server registry, tool loop, per-key policy | tools advertised vs refused |

@@ -108,5 +108,26 @@ console.log('=== P3-01 SSE parser ===');
   check('multi-line data joined', out[0]?.raw, 'line1\nline2');
 }
 
+// /v1/messages relays Anthropic's stream, where `event:` names every frame and
+// there is no [DONE]. The event name is the only thing that tells an `error`
+// frame from a content frame before its JSON is read.
+{
+  const p = new SSEParser();
+  const wire =
+    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12}}}\n\n' +
+    'event: ping\ndata: {"type":"ping"}\n\n' +
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pong"}}\n\n' +
+    'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n';
+  const bytes = enc.encode(wire);
+  const out = [...p.push(bytes.slice(0, 50), 0), ...p.push(bytes.slice(50), 1), ...p.flush(2)];
+  check(
+    'anthropic: every frame keeps its event name',
+    out.map((f) => f.event),
+    ['message_start', 'ping', 'content_block_delta', 'error'],
+  );
+  check('anthropic: no frame is mistaken for [DONE]', out.some((f) => f.done === true), false);
+  check('anthropic: the error frame parses to its envelope', out[3]?.parsed?.error?.type, 'overloaded_error');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

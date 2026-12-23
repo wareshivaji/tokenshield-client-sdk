@@ -1,14 +1,20 @@
-import { ChevronDownIcon } from 'lucide-react';
+import { ChevronDownIcon, KeyRound, Server } from 'lucide-react';
 
-import type { AuthScheme, LabKeyRef, LabProfile } from '@tokenshield/client';
+import type { AuthScheme } from '@tokenshield/client';
 
+import { wifProviderLabel } from '../api';
+import type { LabKey, LabTargetProfile } from '../api';
 import { cn } from '../lib/utils';
 
 import {
   Button,
+  Chip,
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
   Separator,
@@ -28,6 +34,11 @@ const NO_KEY = '__none__';
  *
  * It stays pinned and always readable because the most expensive recurring bug
  * in this workspace has been "which gateway did that run actually hit?".
+ *
+ * Credentials come in two groups. API keys sign with a `cg-ak-` key; workload
+ * identities sign with a token the engine builds (AWS, GCP, Azure) or one that
+ * was pasted. Both are picked the same way and sent the same way, so they share
+ * one control, grouped so the difference is visible.
  */
 export function TargetBar({
   profiles,
@@ -42,8 +53,8 @@ export function TargetBar({
   logOpen,
   onToggleLog,
 }: {
-  profiles: LabProfile[];
-  keys: LabKeyRef[];
+  profiles: LabTargetProfile[];
+  keys: LabKey[];
   profileId: string;
   keyAlias: string | null;
   scheme: AuthScheme;
@@ -56,49 +67,94 @@ export function TargetBar({
 }) {
   const profile = profiles.find((p) => p.id === profileId);
   const apiKeys = keys.filter((k) => k.kind === 'api');
-  const key = apiKeys.find((k) => k.alias === keyAlias);
+  const wifKeys = keys.filter((k) => k.kind === 'wif');
+  const key = [...apiKeys, ...wifKeys].find((k) => k.alias === keyAlias);
   const isSession = profile?.source === 'session' || key?.source === 'session';
 
   return (
-    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-background/90 px-4 py-2">
-      <span className="text-[10px] uppercase tracking-wider text-muted-foreground">gateway</span>
-      <Select value={profileId} onValueChange={onProfile}>
-        <SelectTrigger size="sm" className="w-auto gap-1.5 text-xs">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {profiles.map((p) => (
-            <SelectItem key={p.id} value={p.id}>
-              {p.label}
-              {p.source === 'session' ? ' (session)' : ''}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <span className="mono hidden text-[11px] text-muted-foreground lg:inline">
-        {profile?.baseUrl ?? '—'}
-      </span>
+    <header className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
+      <div className="flex min-w-0 items-center gap-2">
+        <Server aria-hidden className="size-3.5 text-muted-foreground" />
+        <span className="sr-only">Gateway</span>
+        <Select value={profileId} onValueChange={onProfile}>
+          <SelectTrigger size="sm" className="w-auto gap-1.5 text-xs" aria-label="Gateway">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {profiles.map((p) => (
+              <SelectItem key={p.id} value={p.id}>
+                {p.label}
+                {p.source === 'session' ? ' (session)' : ''}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <span
+          className="mono hidden max-w-72 truncate text-2xs text-muted-foreground lg:inline"
+          title={profile?.baseUrl}
+        >
+          {profile?.baseUrl ?? '—'}
+        </span>
+      </div>
 
       <Separator orientation="vertical" className="h-5" />
 
-      <span className="text-[10px] uppercase tracking-wider text-muted-foreground">key</span>
-      <Select value={keyAlias ?? NO_KEY} onValueChange={(v) => onKey(v === NO_KEY ? null : v)}>
-        <SelectTrigger size="sm" className="w-auto gap-1.5 text-xs">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={NO_KEY}>— none —</SelectItem>
-          {apiKeys.map((k) => (
-            <SelectItem key={k.alias} value={k.alias}>
-              {k.alias}
-              {k.source === 'session' ? ' (session)' : ''}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {key !== undefined && (
-        <span className="mono text-[11px] text-muted-foreground">{key.masked}</span>
-      )}
+      <div className="flex min-w-0 items-center gap-2">
+        <KeyRound aria-hidden className="size-3.5 text-muted-foreground" />
+        <Select value={keyAlias ?? NO_KEY} onValueChange={(v) => onKey(v === NO_KEY ? null : v)}>
+          <SelectTrigger size="sm" className="w-auto gap-1.5 text-xs" aria-label="Credential">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_KEY}>No credential</SelectItem>
+            {apiKeys.length > 0 && (
+              <>
+                <SelectSeparator />
+                <SelectGroup>
+                  <SelectLabel>API keys</SelectLabel>
+                  {apiKeys.map((k) => (
+                    <SelectItem key={k.alias} value={k.alias}>
+                      {k.alias}
+                      {k.source === 'session' ? ' (session)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </>
+            )}
+            {wifKeys.length > 0 && (
+              <>
+                <SelectSeparator />
+                <SelectGroup>
+                  <SelectLabel>Workload identity</SelectLabel>
+                  {wifKeys.map((k) => (
+                    <SelectItem key={k.alias} value={k.alias}>
+                      {k.alias} · {wifProviderLabel(k.wif?.provider)}
+                      {k.source === 'session' ? ' (session)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </>
+            )}
+          </SelectContent>
+        </Select>
+        {key !== undefined && key.kind === 'wif' ? (
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Chip tone="info">{wifProviderLabel(key.wif?.provider)}</Chip>
+            {key.wif?.audience !== null && key.wif?.audience !== undefined && (
+              <span
+                className="mono hidden max-w-64 truncate text-2xs text-muted-foreground md:inline"
+                title={`Audience: ${key.wif.audience}`}
+              >
+                aud {key.wif.audience}
+              </span>
+            )}
+          </span>
+        ) : (
+          key !== undefined && (
+            <span className="mono text-2xs text-muted-foreground">{key.masked}</span>
+          )
+        )}
+      </div>
 
       <Separator orientation="vertical" className="h-5" />
 
@@ -107,19 +163,20 @@ export function TargetBar({
         variant="outline"
         size="sm"
         onClick={() => onScheme(scheme === 'bearer' ? 'x-api-key' : 'bearer')}
-        title="Click to switch how the credential is presented. TokenShield accepts both."
-        className="mono h-8 px-2 text-[11px]"
+        title="How the credential is sent. Click to switch — the gateway accepts both, for keys and identity tokens alike."
+        aria-label={`Credential header: ${scheme === 'bearer' ? 'Authorization Bearer' : 'x-api-key'}. Click to switch.`}
+        className="mono h-8 px-2.5 text-2xs font-normal"
       >
         {scheme === 'bearer' ? 'Authorization: Bearer' : 'x-api-key'}
       </Button>
 
       {isSession && (
-        <span
-          className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300"
+        <Chip
+          tone="warn"
           title="This target was entered in the console and lives in memory only — it disappears when the lab server restarts."
         >
           session
-        </span>
+        </Chip>
       )}
 
       {/* A Toggle, not a Button: the log panel is open or shut and this control
@@ -134,7 +191,7 @@ export function TargetBar({
         className="ml-auto font-sans"
       >
         Exchange log
-        <span className="mono rounded bg-secondary px-1.5 text-[10px] text-foreground/80">
+        <span className="mono rounded bg-secondary px-1.5 text-2xs text-foreground">
           {logCount}
         </span>
         <ChevronDownIcon

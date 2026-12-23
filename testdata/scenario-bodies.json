@@ -279,6 +279,22 @@
           ]
         },
         "reference": "openai"
+      },
+      {
+        "id": "responses-smart-router",
+        "surface": "responses",
+        "spends": false,
+        "expect": {
+          "status": 404,
+          "verdict": "not-found",
+          "contains": "smart-router"
+        },
+        "body": {
+          "model": "smart-router",
+          "input": "Reply with exactly: pong",
+          "max_output_tokens": 16
+        },
+        "reference": "measured"
       }
     ]
   },
@@ -393,6 +409,86 @@
             }
           ]
         }
+      }
+    ]
+  },
+  {
+    "id": "messages",
+    "scenarios": [
+      {
+        "id": "messages-auth-401",
+        "surface": "messages",
+        "spends": false,
+        "expect": {
+          "status": 401,
+          "verdict": "auth",
+          "envelope": "openai"
+        },
+        "body": {
+          "model": "__MODEL__",
+          "max_tokens": 16,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Reply with exactly: pong"
+            }
+          ]
+        },
+        "unauthenticated": true,
+        "landmine": "F-18"
+      },
+      {
+        "id": "messages-unknown-model",
+        "surface": "messages",
+        "spends": false,
+        "expect": {
+          "status": [
+            400,
+            403
+          ],
+          "envelope": "anthropic",
+          "contains": "no-such-model"
+        },
+        "body": {
+          "model": "no-such-model-in-any-catalogue",
+          "max_tokens": 16,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Reply with exactly: pong"
+            }
+          ]
+        },
+        "reference": "measured"
+      },
+      {
+        "id": "messages-basic",
+        "surface": "messages",
+        "spends": true,
+        "expect": {
+          "status": 200,
+          "verdict": "ok",
+          "headers": [
+            "x-request-id"
+          ],
+          "bodyPath": {
+            "content.0.text": true,
+            "stop_reason": true,
+            "usage.input_tokens": true,
+            "usage.output_tokens": true
+          }
+        },
+        "body": {
+          "model": "__MODEL__",
+          "max_tokens": 16,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Reply with exactly: pong"
+            }
+          ]
+        },
+        "reference": "anthropic"
       }
     ]
   }
