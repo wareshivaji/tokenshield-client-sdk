@@ -64,6 +64,13 @@ import type { Exchange, ExchangeMode } from './types.js';
  */
 export type SdkMode = ExchangeMode;
 
+/**
+ * The two modes this module, and so the Node probe, can run. The other modes
+ * run in the engine; typed narrowly so one of them cannot reach `runWithSdk`
+ * and silently run the Anthropic SDK instead.
+ */
+export type NodeSdkMode = 'openai-sdk' | 'anthropic-sdk';
+
 /** How the SDK reported a failure — what a developer's catch block sees. */
 export interface SdkFailure {
   /** Constructor name, e.g. `BadRequestError`, `APIConnectionError`. */
@@ -140,7 +147,7 @@ export interface ProbeAttempt {
  * retry is a separate request the gateway will bill for.
  */
 export interface ProbeOutcome {
-  mode: Exclude<SdkMode, 'raw'>;
+  mode: NodeSdkMode;
   ok: boolean;
   result?: unknown;
   failure?: SdkFailure;
@@ -372,7 +379,7 @@ async function callAnthropic(
 }
 
 export async function runWithSdk(
-  mode: Exclude<SdkMode, 'raw'>,
+  mode: NodeSdkMode,
   surfaceId: string,
   body: unknown,
   init: AdapterInit,

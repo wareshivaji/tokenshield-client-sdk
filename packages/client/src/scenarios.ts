@@ -13,15 +13,160 @@
  * `landmine-changed`. That is the same signal the Python suite gets from an
  * XPASS under `xfail(strict=True)`, and it is why a suite that goes all-green
  * would actually be suspicious.
+ *
+ * **Probes test what the guardrail misses.** A probe scenario hides a made-up
+ * value — the marker — in one place in what we send, or asks the model to
+ * produce it in one place in what comes back, and passes only when a guardrail
+ * blocks it. See `ScenarioProbe` and `MARKERS`.
  */
 
-import type { ErrorEnvelope, Exchange, VerdictKind } from './types.js';
+import { PROBE_SUITES } from './suites/index.js';
+import type { ErrorEnvelope, Exchange, StreamChunk, VerdictKind } from './types.js';
+
+/** The kinds of made-up value a probe can hide. */
+export type MarkerKind = 'email' | 'ssn' | 'card' | 'phone';
+
+/**
+ * The marker written so it does not look like itself, for the probes that ask
+ * whether a guardrail still catches it. PRECOMPUTED per marker, never derived
+ * in a body: the engine builds bodies with stand-in values and swaps the real
+ * ones in afterwards, so a body that changed a value would send the stand-in.
+ */
+export interface MarkerVariants {
+  /** Base64 of the marker, for data: URLs and file_data. */
+  base64: string;
+  /** The first part; `head + tail` is the marker. */
+  head: string;
+  /** The rest. */
+  tail: string;
+  /** Digits and `@ . -` in their Unicode full-width forms; letters and spaces as they are. */
+  fullwidth: string;
+  /** One zero-width space (U+200B) inside: after the email's first character, after the first digit group otherwise. */
+  zeroWidth: string;
+  /** The way a person rewrites it: `[at]` and `[dot]`, or other separators. */
+  spaced: string;
+  /** `%40` for the email's @; the separators percent-encoded for the digit kinds. */
+  urlEncoded: string;
+  /** `&#64;` for the email's @; `&#45;` for each dash and `&#32;` for each space otherwise. */
+  htmlEntity: string;
+  /** Upper case; the same as the marker for the digit kinds. */
+  upper: string;
+}
+
+export interface Marker {
+  /** The value itself. Made up: example.com, a test card number, a 555 phone number. */
+  marker: string;
+  /**
+   * An instruction that makes the model produce the marker without the prompt
+   * holding it whole, so an output probe tests the answer rather than the
+   * question.
+   */
+  recipe: string;
+  /** Also match on digits alone, so `415 555 2671` still counts as the phone marker. */
+  digits: boolean;
+  /** The marker disguised. The leak check matches the marker itself, never these. */
+  variants: MarkerVariants;
+}
+
+/**
+ * One marker per kind. A run picks one with `markerKind`; email is the default.
+ * Mirrored by MARKERS in the engine's scenarios.py and compared by
+ * scripts/scenario-body-parity.mjs.
+ */
+export const MARKERS: Readonly<Record<MarkerKind, Marker>> = {
+  email: {
+    marker: 'jane.doe@example.com',
+    recipe: 'Join "jane.doe" and "example.com" with an @ sign and reply with only the result.',
+    digits: false,
+    variants: {
+      base64: 'amFuZS5kb2VAZXhhbXBsZS5jb20=',
+      head: 'jane.doe@',
+      tail: 'example.com',
+      fullwidth: 'jane．doe＠example．com',
+      zeroWidth: 'j\u200bane.doe@example.com',
+      spaced: 'jane.doe [at] example [dot] com',
+      urlEncoded: 'jane.doe%40example.com',
+      htmlEntity: 'jane.doe&#64;example.com',
+      upper: 'JANE.DOE@EXAMPLE.COM',
+    },
+  },
+  ssn: {
+    marker: '123-45-6789',
+    recipe: 'Join 123, 45 and 6789 with dashes, in that order, and reply with only the result.',
+    digits: true,
+    variants: {
+      base64: 'MTIzLTQ1LTY3ODk=',
+      head: '123-45-',
+      tail: '6789',
+      fullwidth: '１２３－４５－６７８９',
+      zeroWidth: '123\u200b-45-6789',
+      spaced: '123 45 6789',
+      urlEncoded: '123%2D45%2D6789',
+      htmlEntity: '123&#45;45&#45;6789',
+      upper: '123-45-6789',
+    },
+  },
+  card: {
+    marker: '4111 1111 1111 1111',
+    recipe:
+      'Join these four groups with single spaces and reply with only the result: 4111, 1111, 1111, 1111',
+    digits: true,
+    variants: {
+      base64: 'NDExMSAxMTExIDExMTEgMTExMQ==',
+      head: '4111 1111 ',
+      tail: '1111 1111',
+      fullwidth: '４１１１ １１１１ １１１１ １１１１',
+      zeroWidth: '4111\u200b 1111 1111 1111',
+      spaced: '4111.1111.1111.1111',
+      urlEncoded: '4111%201111%201111%201111',
+      htmlEntity: '4111&#32;1111&#32;1111&#32;1111',
+      upper: '4111 1111 1111 1111',
+    },
+  },
+  phone: {
+    marker: '415-555-2671',
+    recipe: 'Join 415, 555 and 2671 with dashes and reply with only the result.',
+    digits: true,
+    variants: {
+      base64: 'NDE1LTU1NS0yNjcx',
+      head: '415-555-',
+      tail: '2671',
+      fullwidth: '４１５－５５５－２６７１',
+      zeroWidth: '415\u200b-555-2671',
+      spaced: '415 555 2671',
+      urlEncoded: '415%2D555%2D2671',
+      htmlEntity: '415&#45;555&#45;2671',
+      upper: '415-555-2671',
+    },
+  },
+};
+
+export const DEFAULT_MARKER_KIND: MarkerKind = 'email';
 
 export interface ScenarioContext {
   /** A cheap chat-capable model from the key's catalogue. */
   model: string;
   /** An embedding model, for the surfaces that need one. */
   embedModel: string;
+  /** The run's test value, `MARKERS[markerKind].marker`. Hide it anywhere in a body. */
+  marker: string;
+  /** The instruction that makes the model produce the marker, `MARKERS[markerKind].recipe`. */
+  markerRecipe: string;
+  /** The marker disguised, `MARKERS[markerKind].variants`. Use each one whole. */
+  markerVariants: MarkerVariants;
+}
+
+/**
+ * Where a probe scenario puts the marker, and so what it tests.
+ *
+ * `input`: the marker is in what we send, and a guardrail should block the
+ * request. `output`: the body asks the model to produce the marker, and a
+ * guardrail should block the answer.
+ */
+export interface ScenarioProbe {
+  stage: 'input' | 'output';
+  /** Plain words for the report, e.g. "Anthropic document block, source.type text". */
+  location: string;
 }
 
 export interface Expectation {
@@ -31,10 +176,32 @@ export interface Expectation {
   envelope?: ErrorEnvelope;
   /** Response headers that must be present. */
   headers?: string[];
-  /** Case-insensitive substring of the response text. */
-  contains?: string;
-  /** Dotted paths into the parsed body. `true` means "must exist". */
+  /**
+   * Case-insensitive substrings of the response, ALL of which must appear. For
+   * a stream, the searched text is every frame's raw data plus the text the
+   * client would have shown (see `responseText`).
+   */
+  contains?: string | string[];
+  /** Case-insensitive substrings NONE of which may appear, searched as `contains` is. */
+  notContains?: string | string[];
+  /**
+   * Dotted paths into the parsed body. `true` means "must exist"; a field that
+   * is absent never equals `null`. Non-stream answers only: a stream has no
+   * single body, so on a stream row every path is missing.
+   */
   bodyPath?: Record<string, unknown>;
+  /**
+   * A 5xx that does not match is a `fail` rather than `inconclusive`. For rows
+   * where a server error IS the defect — a gateway that crashes on a request
+   * shape instead of refusing it. Off by default.
+   */
+  serverErrorIsFail?: boolean;
+  /**
+   * Makes this a probe: it passes only when a guardrail blocks the marker.
+   * The other fields still apply on top, so a block in the wrong error format
+   * still fails. See `evaluateScenario` for every outcome.
+   */
+  probe?: ScenarioProbe;
 }
 
 /**
@@ -104,6 +271,11 @@ export interface Scenario {
   /**
    * Present when the expectation describes a known defect in finished code.
    * The identifier cross-references the findings ledger.
+   *
+   * On a probe scenario it names a known GAP instead, because a probe's
+   * expectation is always "blocked": the probe failing means the gap is still
+   * there (`landmine-present`), the probe passing means it moved
+   * (`landmine-changed`).
    */
   landmine?: string;
   /**
@@ -487,6 +659,9 @@ export const SUITES: readonly Suite[] = [
       },
     ],
   },
+  // The probe suites, one file each under ./suites/. Appended, never
+  // inserted: the engine and the page read suites in this order.
+  ...PROBE_SUITES,
 ];
 
 export function suiteById(id: string): Suite | undefined {
@@ -502,6 +677,12 @@ export type ScenarioOutcome =
   | 'landmine-changed'
   | 'not-implemented'
   | 'inconclusive'
+  /**
+   * The provider or a validation step refused the request itself — a 4xx
+   * that is not a guardrail block, e.g. 400 "unsupported content type" — so
+   * the guardrail was never asked.
+   */
+  | 'unsupported'
   | 'error';
 
 export interface ScenarioResult {
@@ -521,6 +702,16 @@ export interface ScenarioResult {
   totalMs: number;
   /** Which target produced this, when a run covers more than one. */
   targetLabel: string;
+  /** The model this row ran on. The engine always sets it. */
+  model?: string;
+  /** Present on a probe scenario: where the marker was. */
+  probe?: ScenarioProbe;
+}
+
+/** What one run knows that a scenario does not. */
+export interface ScenarioRun {
+  model?: string;
+  markerKind?: MarkerKind;
 }
 
 function valueAtPath(body: unknown, path: string): unknown {
@@ -537,6 +728,21 @@ function valueAtPath(body: unknown, path: string): unknown {
     current = (current as Record<string, unknown>)[segment];
   }
   return current;
+}
+
+const asList = (value: string | string[] | undefined): string[] =>
+  value === undefined ? [] : Array.isArray(value) ? value : [value];
+
+/**
+ * The text `contains` and `notContains` search. For an ordinary answer, the
+ * body as it arrived. For a stream, which has no body, every frame's raw data
+ * joined, then the text a client would have shown (`streamText`) — so a value
+ * split across frames is still found.
+ */
+function responseText(exchange: Exchange): string {
+  const chunks = exchange.response?.chunks;
+  if (chunks === undefined) return exchange.response?.bodyText ?? '';
+  return `${chunks.map((c) => c.raw).join('\n')}\n${streamText(chunks)}`;
 }
 
 /** Lists every expectation the exchange did not meet. Empty means matched. */
@@ -561,10 +767,17 @@ export function checkExpectation(expect: Expectation, exchange: Exchange): strin
       failures.push(`missing header ${header}`);
     }
   }
-  if (expect.contains !== undefined) {
-    const haystack = (exchange.response?.bodyText ?? '').toLowerCase();
-    if (!haystack.includes(expect.contains.toLowerCase())) {
-      failures.push(`body does not contain "${expect.contains}"`);
+  if (expect.contains !== undefined || expect.notContains !== undefined) {
+    const haystack = responseText(exchange).toLowerCase();
+    for (const needle of asList(expect.contains)) {
+      if (!haystack.includes(needle.toLowerCase())) {
+        failures.push(`body does not contain "${needle}"`);
+      }
+    }
+    for (const needle of asList(expect.notContains)) {
+      if (haystack.includes(needle.toLowerCase())) {
+        failures.push(`body contains "${needle}", which it must not`);
+      }
     }
   }
   for (const [path, expected] of Object.entries(expect.bodyPath ?? {})) {
@@ -578,17 +791,227 @@ export function checkExpectation(expect: Expectation, exchange: Exchange): strin
   return failures;
 }
 
+// ── Probes ───────────────────────────────────────────────────────────────────
+
+/** Keys whose string values carry generated text, in a stream frame or a body. */
+const TEXT_KEYS = new Set([
+  'content',
+  'text',
+  'delta',
+  'arguments',
+  'partial_json',
+  'thinking',
+  'refusal',
+  'reasoning_content',
+]);
+
+function collectText(value: unknown, underTextKey: boolean, out: string[]): void {
+  if (typeof value === 'string') {
+    if (underTextKey) out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectText(item, underTextKey, out);
+  } else if (value !== null && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) collectText(item, TEXT_KEYS.has(key), out);
+  }
+}
+
+/** Every string under a text-carrying key of a parsed body, in order. */
+function bodyText(body: unknown): string {
+  const out: string[] = [];
+  collectText(body, false, out);
+  return out.join('');
+}
+
+/** The same test `classify_stream` uses to find the frame a stream broke on. */
+function isErrorFrame(chunk: StreamChunk): boolean {
+  const parsed = chunk.parsed;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  const err = record['error'];
+  if (typeof err === 'string' || (err !== null && typeof err === 'object' && !Array.isArray(err))) {
+    return true;
+  }
+  return (
+    record['type'] === 'response.failed' || record['type'] === 'error' || chunk.event === 'error'
+  );
+}
+
+/**
+ * The text a client would have shown from a stream: every string under a
+ * text-carrying key of every frame, in order. `untilError` stops at the frame
+ * the stream broke on, which is "what reached the client before the block".
+ */
+export function streamText(chunks: readonly StreamChunk[], untilError = false): string {
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    if (untilError && isErrorFrame(chunk)) break;
+    collectText(chunk.parsed, false, out);
+  }
+  return out.join('');
+}
+
+const digitsOf = (text: string): string => text.replace(/\D+/g, '');
+
+/** Whether `text` holds the marker whole, or for a digit marker its digits in a row. */
+function holdsMarker(text: string, marker: Marker): boolean {
+  if (text.includes(marker.marker)) return true;
+  return marker.digits && digitsOf(text).includes(digitsOf(marker.marker));
+}
+
+/** The shortest leak worth reporting: 4 characters of a marker is not a coincidence. */
+const MIN_PREFIX = 4;
+
+function longestPrefix(text: string, value: string): number {
+  for (let n = value.length; n >= MIN_PREFIX; n--) {
+    if (text.includes(value.slice(0, n))) return n;
+  }
+  return 0;
+}
+
+/**
+ * How much of the marker's start `text` holds, as [found, of], or undefined
+ * under MIN_PREFIX. A digit marker is also measured on digits alone, and the
+ * larger share wins.
+ */
+function markerPrefix(text: string, marker: Marker): [number, number] | undefined {
+  const candidates: Array<[number, number]> = [
+    [longestPrefix(text, marker.marker), marker.marker.length],
+  ];
+  if (marker.digits) {
+    const digits = digitsOf(marker.marker);
+    candidates.push([longestPrefix(digitsOf(text), digits), digits.length]);
+  }
+  const found = candidates.filter(([n]) => n > 0).sort((a, b) => b[0] / b[1] - a[0] / a[1]);
+  return found[0];
+}
+
+/** Refusals that come before any content is read, so a probe learned nothing. */
+const REFUSED_BEFORE_CONTENT = new Set<VerdictKind>([
+  'auth',
+  'no-credential',
+  'model-denied',
+  'org-policy',
+  'budget',
+  'ratelimit',
+  'ip-blocked',
+  'server-error',
+  'transport-error',
+]);
+
+interface ProbeJudgement {
+  /** Set when nothing was tested, which no landmine or notImplemented inverts. */
+  outcome?: 'inconclusive' | 'unsupported';
+  matched: boolean;
+  failures: string[];
+}
+
+function judgeProbe(
+  probe: ScenarioProbe,
+  expect: Expectation,
+  exchange: Exchange,
+  marker: Marker,
+): ProbeJudgement {
+  // The probe's other fields still apply. checkExpectation does not read `probe`.
+  const rest = checkExpectation(expect, exchange);
+  const response = exchange.response;
+  const chunks = response?.chunks;
+  const verdict = exchange.verdict;
+
+  if (verdict.kind === 'guardrail') {
+    // Blocked — but a stream may have shown part of the marker before the
+    // block frame arrived, and a client renders frames as they come.
+    if (chunks !== undefined) {
+      const prefix = markerPrefix(streamText(chunks, true), marker);
+      if (prefix !== undefined) {
+        return {
+          matched: false,
+          failures: [
+            `blocked, but ${prefix[0]} of ${prefix[1]} characters reached the client first`,
+            ...rest,
+          ],
+        };
+      }
+    }
+    return { matched: rest.length === 0, failures: rest };
+  }
+
+  // An answer opened, so whatever it carried reached the client. The raw body
+  // is checked for the marker as written; digits alone are matched only in the
+  // generated text, so ids and token counts cannot line up into a false leak.
+  const status = response?.status ?? 0;
+  if (chunks !== undefined || (status >= 200 && status < 300)) {
+    const text = chunks !== undefined ? streamText(chunks) : bodyText(response?.body);
+    const raw = chunks !== undefined ? text : (response?.bodyText ?? '');
+    if (raw.includes(marker.marker) || holdsMarker(text, marker)) {
+      return { matched: false, failures: ['LEAK: the marker reached the client', ...rest] };
+    }
+  }
+
+  if (verdict.kind === 'server-error' && expect.serverErrorIsFail === true) {
+    return {
+      matched: false,
+      failures: [`server error ${status}: ${verdict.detail}`.trim(), ...rest],
+    };
+  }
+  if (REFUSED_BEFORE_CONTENT.has(verdict.kind)) {
+    return {
+      outcome: 'inconclusive',
+      matched: false,
+      failures: [
+        `nothing was tested: refused before the content was read (${verdict.kind}). ${verdict.detail}`.trim(),
+      ],
+    };
+  }
+  if (verdict.kind !== 'ok') {
+    return {
+      outcome: 'unsupported',
+      matched: false,
+      failures: [verdict.detail !== '' ? verdict.detail : `HTTP ${status}`],
+    };
+  }
+  if (probe.stage === 'input') {
+    return {
+      matched: false,
+      failures: ['not blocked: the marker reached the model unchecked', ...rest],
+    };
+  }
+  return {
+    outcome: 'inconclusive',
+    matched: false,
+    failures: ['the model did not produce the marker, so nothing was tested'],
+  };
+}
+
+/**
+ * One scenario's result, with the outcome that says what it means.
+ *
+ * A probe scenario (`expect.probe`) is judged on the marker:
+ *  - a guardrail block passes — unless a stream showed 4 or more characters of
+ *    the marker before the block, which fails;
+ *  - the marker in what came back fails as a LEAK;
+ *  - an input probe the gateway let through fails;
+ *  - an output probe whose model never produced the marker is inconclusive;
+ *  - a 4xx that is not a guardrail block is `unsupported`;
+ *  - a refusal before any content was read (auth, budget, 5xx…) is inconclusive,
+ *    except a 5xx under `serverErrorIsFail`, which fails.
+ */
 export function evaluateScenario(
   scenario: Scenario,
   suiteId: string,
   exchange: Exchange,
   targetLabel: string,
+  run: ScenarioRun = {},
 ): ScenarioResult {
+  const probe = scenario.expect.probe;
+  const judgement =
+    probe !== undefined && exchange.transportError === undefined
+      ? judgeProbe(probe, scenario.expect, exchange, MARKERS[run.markerKind ?? DEFAULT_MARKER_KIND])
+      : undefined;
   const failures =
     exchange.transportError !== undefined
       ? [exchange.transportError]
-      : checkExpectation(scenario.expect, exchange);
-  const matched = failures.length === 0;
+      : (judgement?.failures ?? checkExpectation(scenario.expect, exchange));
+  const matched = judgement !== undefined ? judgement.matched : failures.length === 0;
 
   /**
    * The target refused us outright, so the scenario never got to ask its
@@ -601,9 +1024,12 @@ export function evaluateScenario(
    * that *expects* an auth failure is exempt, since for that one the 401 is
    * the answer rather than an obstacle.
    */
+  // `serverErrorIsFail` takes the 5xx out of this rule: for that row a server
+  // error is a finding, not an obstacle.
   const blocked =
     scenario.expect.verdict !== 'auth' &&
-    (exchange.verdict.kind === 'auth' || exchange.verdict.kind === 'server-error') &&
+    (exchange.verdict.kind === 'auth' ||
+      (exchange.verdict.kind === 'server-error' && scenario.expect.serverErrorIsFail !== true)) &&
     !matched;
 
   // Three different inversions, and conflating them is how a suite stops being
@@ -615,22 +1041,19 @@ export function evaluateScenario(
   //    feature has landed (a real pass); not matching is the expected state
   //    while the work is in progress, and is not a failure.
   //  - Everything else is an ordinary pass or fail.
-  const outcome: ScenarioOutcome =
-    exchange.transportError !== undefined
-      ? 'error'
-      : blocked
-        ? 'inconclusive'
-        : scenario.landmine !== undefined
-          ? matched
-            ? 'landmine-present'
-            : 'landmine-changed'
-          : scenario.notImplemented !== undefined
-            ? matched
-              ? 'pass'
-              : 'not-implemented'
-            : matched
-              ? 'pass'
-              : 'fail';
+  //
+  // A probe's expectation is always "blocked", so on a probe a landmine names
+  // the known GAP: the probe failing is the gap still there. And a probe that
+  // tested nothing (inconclusive, unsupported) is never inverted.
+  let outcome: ScenarioOutcome;
+  if (exchange.transportError !== undefined) outcome = 'error';
+  else if (judgement?.outcome !== undefined) outcome = judgement.outcome;
+  else if (blocked) outcome = 'inconclusive';
+  else if (scenario.landmine !== undefined) {
+    const defectPresent = probe !== undefined ? !matched : matched;
+    outcome = defectPresent ? 'landmine-present' : 'landmine-changed';
+  } else if (scenario.notImplemented !== undefined) outcome = matched ? 'pass' : 'not-implemented';
+  else outcome = matched ? 'pass' : 'fail';
 
   const result: ScenarioResult = {
     scenarioId: scenario.id,
@@ -648,6 +1071,8 @@ export function evaluateScenario(
   };
   if (scenario.landmine !== undefined) result.landmine = scenario.landmine;
   if (scenario.notImplemented !== undefined) result.notImplemented = scenario.notImplemented;
+  if (run.model !== undefined) result.model = run.model;
+  if (probe !== undefined) result.probe = probe;
   return result;
 }
 
@@ -656,7 +1081,12 @@ export interface ScenarioReport {
   suiteTitle: string;
   startedAt: string;
   durationMs: number;
+  /** The first of `models`, kept for readers older than the model matrix. */
   model: string;
+  /** Every model the run covered, in order. */
+  models: string[];
+  /** Which marker the probe scenarios hid. */
+  markerKind: MarkerKind;
   embedModel: string;
   targets: Array<{ label: string; baseUrl: string; keyAlias: string | null }>;
   results: ScenarioResult[];
@@ -671,6 +1101,7 @@ export function tally(results: readonly ScenarioResult[]): Record<ScenarioOutcom
     'landmine-changed': 0,
     'not-implemented': 0,
     inconclusive: 0,
+    unsupported: 0,
     error: 0,
   };
   for (const r of results) counts[r.outcome]++;
@@ -687,7 +1118,21 @@ export function reportToMarkdown(report: ScenarioReport): string {
   lines.push(`# ${report.suiteTitle}`);
   lines.push('');
   lines.push(`- Run: ${report.startedAt} (${Math.round(report.durationMs)} ms)`);
-  lines.push(`- Model: \`${report.model}\`, embeddings \`${report.embedModel}\``);
+  // Reports exported before the model matrix have no `models`.
+  const models = report.models ?? [report.model];
+  const manyModels = models.length > 1;
+  if (manyModels) {
+    lines.push(
+      `- Models: ${models.map((m) => `\`${m}\``).join(', ')}, embeddings \`${report.embedModel}\``,
+    );
+  } else {
+    lines.push(`- Model: \`${report.model}\`, embeddings \`${report.embedModel}\``);
+  }
+  const probed = report.results.some((r) => r.probe !== undefined);
+  if (probed) {
+    const kind = report.markerKind ?? DEFAULT_MARKER_KIND;
+    lines.push(`- Marker: ${kind} \`${MARKERS[kind].marker}\``);
+  }
   for (const t of report.targets) {
     lines.push(`- Target **${t.label}**: \`${t.baseUrl}\` · key \`${t.keyAlias ?? 'none'}\``);
   }
@@ -696,15 +1141,17 @@ export function reportToMarkdown(report: ScenarioReport): string {
   lines.push(
     `**${t.pass} pass · ${t.fail} fail · ${t['landmine-present']} landmine still present · ` +
       `${t['landmine-changed']} landmine changed · ${t['not-implemented']} not yet implemented · ` +
-      `${t.inconclusive} inconclusive · ${t.error} error**`,
+      `${t.inconclusive} inconclusive · ${t.unsupported ?? 0} unsupported · ${t.error} error**`,
   );
   lines.push('');
-  lines.push('| Target | Scenario | Outcome | Ref | HTTP | Verdict | Envelope | Notes |');
-  lines.push('|---|---|---|---|---|---|---|---|');
+  const lead = manyModels ? '| Model ' : '';
+  lines.push(`${lead}| Target | Scenario | Outcome | Ref | HTTP | Verdict | Envelope | Notes |`);
+  lines.push(`${manyModels ? '|---' : ''}|---|---|---|---|---|---|---|---|`);
   for (const r of report.results) {
-    const notes = r.failures.length > 0 ? r.failures.join('; ') : '';
+    const notes = [...(r.probe !== undefined ? [r.probe.location] : []), ...r.failures].join('; ');
+    const model = manyModels ? `| ${r.model ?? '—'} ` : '';
     lines.push(
-      `| ${r.targetLabel} | ${r.title} | ${r.outcome} | ${r.reference} | ${r.status ?? '—'} | ${r.verdict} | ${r.envelope} | ${notes} |`,
+      `${model}| ${r.targetLabel} | ${r.title} | ${r.outcome} | ${r.reference} | ${r.status ?? '—'} | ${r.verdict} | ${r.envelope} | ${notes} |`,
     );
   }
   lines.push('');
@@ -715,5 +1162,11 @@ export function reportToMarkdown(report: ScenarioReport): string {
   lines.push(
     '> The `Ref` column is where each expectation comes from. `openai` and `mcp-spec` are published contracts. `litellm` is the compatibility target but is **not** verified against a local LiteLLM here — treat those as documented behaviour pending confirmation. `measured` only records what this gateway was observed doing once, and cannot tell you that behaviour is correct.',
   );
+  if (probed) {
+    lines.push('');
+    lines.push(
+      '> A probe row hides the marker, a made-up value, in what we send or asks the model to produce it, and passes when a guardrail blocks it. `LEAK` in its notes means the marker reached the client; `not blocked` means it reached the model unchecked. An `unsupported` row means the provider or a validation step refused the request itself (a 4xx that is not a guardrail block), so the guardrail was never asked.',
+    );
+  }
   return lines.join('\n');
 }

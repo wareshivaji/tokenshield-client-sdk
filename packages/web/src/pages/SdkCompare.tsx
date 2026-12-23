@@ -3,7 +3,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 
 import { cn } from '../lib/utils';
 
-import { readOutput, sdkModesFor, SURFACES } from '@tokenshield/client';
+import { NO_STREAM_MODES, readOutput, sdkModesFor, SURFACES } from '@tokenshield/client';
 import type { AuthScheme, SdkMode, SdkOutcome } from '@tokenshield/client';
 
 import { api, asError } from '../api';
@@ -41,52 +41,138 @@ import {
 import { useComposer } from '../hooks/useComposer';
 import type { ModelCatalogue } from '../hooks/useModelCatalogue';
 
-const MODE_LABEL: Record<SdkMode, string> = {
-  raw: 'Plain HTTP',
-  'openai-sdk': 'OpenAI SDK — Node',
-  'openai-python': 'OpenAI SDK — Python',
-  'anthropic-sdk': 'Anthropic SDK — Node',
-  'anthropic-python': 'Anthropic SDK — Python',
-};
-
-/** The package each mode runs, as a developer would install it. */
-const MODE_PACKAGE: Record<SdkMode, string> = {
-  raw: '—',
-  'openai-sdk': 'openai (npm)',
-  'openai-python': 'openai (pip)',
-  'anthropic-sdk': '@anthropic-ai/sdk (npm)',
-  'anthropic-python': 'anthropic (pip)',
-};
-
-const MODE_BLURB: Record<SdkMode, string> = {
-  raw: 'A hand-built request that sends exactly what the body says.',
-  'openai-sdk': 'OpenAI’s official JavaScript SDK, unmodified.',
-  'openai-python': 'OpenAI’s official Python SDK, unmodified.',
-  'anthropic-sdk': 'Anthropic’s official JavaScript SDK, unmodified.',
-  'anthropic-python': 'Anthropic’s official Python SDK, unmodified.',
-};
-
-const ALL_MODES: readonly SdkMode[] = [
-  'raw',
-  'openai-sdk',
-  'openai-python',
-  'anthropic-sdk',
-  'anthropic-python',
-];
-
-const SDK_MODES: readonly SdkMode[] = ALL_MODES.filter((m) => m !== 'raw');
+interface ModeInfo {
+  label: string;
+  /** The package, as a developer installs it. */
+  pkg: string;
+  blurb: string;
+  /** Why it cannot be picked when the engine reports it not installed. */
+  missing: string;
+}
 
 /**
- * The APIs each SDK can send, derived from `sdkModesFor` in the client package
- * - the same source the Clients picker uses - so the table and the picker
- * cannot disagree.
+ * Every client SDK compare can drive. Names and order follow the clients our
+ * docs tell customers they can use (cloudgov-ui models/model-samples.ts);
+ * `raw` is the lab's own request, the baseline the others are compared with.
  */
-const COVERS: Record<SdkMode, string[]> = Object.fromEntries(
-  ALL_MODES.map((mode) => [
+const MODE_INFO: Record<SdkMode, ModeInfo> = {
+  raw: {
+    label: 'Lab baseline',
+    pkg: '—',
+    blurb: 'The lab’s own request: sends exactly what the body says.',
+    missing: '',
+  },
+  'openai-python': {
+    label: 'OpenAI Python',
+    pkg: 'openai (pip)',
+    blurb: 'OpenAI’s official Python SDK, unmodified.',
+    missing: 'pip install openai',
+  },
+  langchain: {
+    label: 'LangChain',
+    pkg: 'langchain-openai (pip)',
+    blurb: 'LangChain’s ChatOpenAI, pointed at the gateway.',
+    missing: 'pip install langchain-openai',
+  },
+  'openai-sdk': {
+    label: 'OpenAI Node.js',
+    pkg: 'openai (npm)',
+    blurb: 'OpenAI’s official Node.js SDK, unmodified.',
+    missing: 'run npm install in tokenshield-client-sdk',
+  },
+  curl: {
+    label: 'curl',
+    pkg: 'curl',
+    blurb: 'The curl command from the docs.',
+    missing: 'needs curl on the engine’s machine',
+  },
+  requests: {
+    label: 'REST API (Python)',
+    pkg: 'requests (pip)',
+    blurb: 'A plain POST from Python’s requests library.',
+    missing: 'pip install requests',
+  },
+  langgraph: {
+    label: 'LangGraph',
+    pkg: 'langgraph (pip)',
+    blurb: 'A LangGraph agent on ChatOpenAI, as in the docs.',
+    missing: 'pip install langgraph langchain-openai',
+  },
+  llamaindex: {
+    label: 'LlamaIndex',
+    pkg: 'llama-index-llms-openai-like (pip)',
+    blurb: 'LlamaIndex’s OpenAILike model, pointed at the gateway.',
+    missing: 'pip install llama-index-llms-openai-like',
+  },
+  'go-openai': {
+    label: 'Go OpenAI',
+    pkg: 'github.com/openai/openai-go',
+    blurb: 'OpenAI’s official Go SDK.',
+    missing: 'needs Go on the engine’s machine',
+  },
+  litellm: {
+    label: 'Python LiteLLM',
+    pkg: 'litellm (pip)',
+    blurb: 'LiteLLM’s completion call, sent to the gateway.',
+    missing: 'pip install litellm',
+  },
+  crewai: {
+    label: 'CrewAI',
+    pkg: 'crewai (pip)',
+    blurb: 'A CrewAI LLM, pointed at the gateway.',
+    missing: 'CrewAI needs Python 3.13 or older',
+  },
+  'openai-agents': {
+    label: 'OpenAI Agents SDK',
+    pkg: 'openai-agents (pip)',
+    blurb: 'An OpenAI Agents SDK agent on the chat completions model.',
+    missing: 'pip install openai-agents',
+  },
+  'anthropic-sdk': {
+    label: 'Anthropic Node.js',
+    pkg: '@anthropic-ai/sdk (npm)',
+    blurb: 'Anthropic’s official Node.js SDK, unmodified.',
+    missing: 'run npm install in tokenshield-client-sdk',
+  },
+  'anthropic-python': {
+    label: 'Anthropic Python',
+    pkg: 'anthropic (pip)',
+    blurb: 'Anthropic’s official Python SDK, unmodified.',
+    missing: 'pip install anthropic',
+  },
+};
+
+/** The picker and the table in three groups, each in the docs' order. */
+const GROUPS: readonly { title: string; modes: readonly SdkMode[] }[] = [
+  { title: 'Plain HTTP', modes: ['raw', 'curl', 'requests'] },
+  {
+    title: 'Official SDKs',
+    modes: ['openai-python', 'openai-sdk', 'go-openai', 'anthropic-sdk', 'anthropic-python'],
+  },
+  {
+    title: 'Frameworks',
+    modes: ['langchain', 'langgraph', 'llamaindex', 'litellm', 'crewai', 'openai-agents'],
+  },
+];
+
+/**
+ * The APIs each client can send, derived from `sdkModesFor` in the client
+ * package - the same source the Clients picker uses - so the table and the
+ * picker cannot disagree.
+ */
+const COVERS = Object.fromEntries(
+  GROUPS.flatMap((g) => g.modes).map((mode) => [
     mode,
     SURFACES.filter((s) => sdkModesFor(s.id).includes(mode)).map((s) => s.label),
   ]),
 ) as Record<SdkMode, string[]>;
+
+/** Join names as a sentence: "A", "A and B", "A, B and C". */
+function listNames(names: string[]): string {
+  return names.length < 2
+    ? (names[0] ?? '')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
 
 /**
  * The SDK version that actually sent the request, read from what it put on
@@ -102,7 +188,7 @@ function versionSent(outcome: SdkOutcome): string | null {
     }
     for (const [name, value] of Object.entries(headers)) {
       if (name.toLowerCase() !== 'user-agent') continue;
-      const m = /\/(?:JS|Python)\s+([0-9][\w.-]*)/.exec(value);
+      const m = /\/(?:JS|Python|Go)\s+([0-9][\w.-]*)/.exec(value);
       if (m?.[1] !== undefined) return m[1];
     }
   }
@@ -111,6 +197,11 @@ function versionSent(outcome: SdkOutcome): string | null {
 
 /** Engine-reported installed versions first; what the wire said second. */
 type Versions = Partial<Record<SdkMode, string | null>>;
+
+/** The engine said which clients are installed, and this one is not. */
+function notInstalled(mode: SdkMode, installed: Versions | null): boolean {
+  return mode !== 'raw' && installed !== null && (installed[mode] ?? null) === null;
+}
 
 interface SdkCompareProps {
   profileId: string;
@@ -155,19 +246,38 @@ export function SdkCompare(props: SdkCompareProps) {
     };
   }, []);
 
-  // Keep the selection legal when the API changes. Each vendor SDK reaches
-  // only its own vendor's APIs - openai has no method for /v1/messages and
-  // @anthropic-ai/sdk none for /v1/chat/completions - so an illegal choice is
-  // dropped, and when that leaves no SDK at all, the one that CAN reach this
-  // API is picked. Comparing plain HTTP against nothing is not a comparison.
+  // What can be picked: a client that can send this API and is installed.
+  const pickable = useMemo(
+    () => available.filter((m) => !notInstalled(m, installed)),
+    [available, installed],
+  );
+
+  // Keep the selection legal when the API changes or the installed list
+  // arrives. Each vendor SDK reaches only its own vendor's APIs, and the docs
+  // show fewer clients for responses than for chat, so an illegal choice is
+  // dropped, and when that leaves no client besides the baseline, the first
+  // one that CAN send this API is picked. The baseline against nothing is not
+  // a comparison.
   useEffect(() => {
     setSelected((current) => {
-      const legal = current.filter((m) => available.includes(m));
-      const sdk = available.find((m) => m !== 'raw');
-      if (sdk !== undefined && !legal.some((m) => m !== 'raw')) legal.push(sdk);
-      return legal.length > 0 ? legal : available.slice(0, 2);
+      const legal = current.filter((m) => pickable.includes(m));
+      const other = pickable.find((m) => m !== 'raw');
+      if (other !== undefined && !legal.some((m) => m !== 'raw')) legal.push(other);
+      return legal.length > 0 ? legal : pickable.slice(0, 2);
     });
-  }, [available]);
+  }, [pickable]);
+
+  // The groups as this API sees them: clients that cannot send it are left
+  // out (the table above says what each can send), and an empty group goes.
+  const groups = GROUPS.map((g) => ({
+    title: g.title,
+    modes: g.modes.filter((m) => available.includes(m)),
+  })).filter((g) => g.modes.length > 0);
+  const missing = available.filter((m) => notInstalled(m, installed));
+  const body: unknown = composer.parsed.ok ? composer.parsed.value : null;
+  const streaming =
+    typeof body === 'object' && body !== null && (body as { stream?: unknown }).stream === true;
+  const unstreamed = streaming ? selected.filter((m) => NO_STREAM_MODES.includes(m)) : [];
 
   function run(): void {
     if (!composer.parsed.ok || selected.length === 0 || running) return;
@@ -203,15 +313,15 @@ export function SdkCompare(props: SdkCompareProps) {
   return (
     <div className="space-y-5">
       <PageGuide
-        purpose="Send the same request as plain HTTP and through the official OpenAI and Anthropic SDKs, in Node and Python, and see whether the developer gets the same answer. Only a real SDK shows what a developer’s error handling actually receives."
+        purpose="Send the same request through the clients our docs tell customers they can use — the official SDKs, the Python frameworks, curl — and see whether every developer gets the same answer. Only a real client shows what a developer’s error handling actually receives."
         steps={[
-          'Pick the API above the request body. The table below shows which SDKs can send it, and the version installed.',
-          'Choose Plain HTTP plus one or more SDKs, then press Send. Each client sends the request once.',
+          'Pick the API above the request body. The table below shows which clients can send it, and the version installed.',
+          'Keep the lab baseline and add the clients to compare, then press Send. Each client sends the request once.',
           'The headline says whether the clients agree. If they don’t, the same request got a different answer depending on who sent it.',
-          'Open a client’s card to see what its error handling would receive, and the headers the SDK added on its own.',
-          'Set SDK retries above 0 to watch the SDK retry a 429 or a server error by itself.',
+          'Open a client’s card to see what its error handling would receive, and the headers it added on its own.',
+          'Set retries above 0 to watch a client retry a 429 or a server error by itself.',
         ]}
-        goodLooksLike="Both clients agree. On an error, the SDK card shows a typed error with a status, a type and a code — not an untyped one."
+        goodLooksLike="Every client agrees. On an error, an SDK card shows a typed error with a status, a type and a code — not an untyped one."
       />
 
       <SdkCoverage currentSurfaceId={composer.surface.id} installed={installed} seen={seen} />
@@ -224,40 +334,57 @@ export function SdkCompare(props: SdkCompareProps) {
           extraControls={
             <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
               <Field label="Clients">
-                {/* Multi-select, and that is the feature: running plain HTTP and
-                    an SDK against the SAME request is how the two get compared.
+                {/* Multi-select, and that is the feature: running the baseline
+                    and real clients against the SAME request is how they get
+                    compared. One toggle group per group, sharing one selection.
 
                     `unavailable` is a distinct look rather than just "not
-                    selected", so "can't" and "didn't" are different pictures. */}
-                <ToggleGroup
-                  type="multiple"
-                  value={selected}
-                  onValueChange={(v) => setSelected(v as SdkMode[])}
-                  aria-label="Clients"
-                >
-                  {ALL_MODES.map((mode) => {
-                    const usable = available.includes(mode);
-                    return (
-                      <ToggleGroupItem
-                        key={mode}
-                        value={mode}
-                        disabled={!usable}
-                        unavailable={!usable}
-                        title={
-                          usable
-                            ? MODE_BLURB[mode]
-                            : `This SDK has no way to call ${composer.surface.label}`
+                    selected", so "not installed" and "didn't" are different
+                    pictures. */}
+                <div className="space-y-2">
+                  {groups.map((group) => (
+                    <div
+                      key={group.title}
+                      className="grid items-start gap-x-3 gap-y-1 sm:grid-cols-[7.5rem_minmax(0,1fr)]"
+                    >
+                      <span className="pt-1 text-xs text-muted-foreground">{group.title}</span>
+                      <ToggleGroup
+                        type="multiple"
+                        value={selected.filter((m) => group.modes.includes(m))}
+                        onValueChange={(v) =>
+                          setSelected((current) => [
+                            ...current.filter((m) => !group.modes.includes(m)),
+                            ...(v as SdkMode[]),
+                          ])
                         }
+                        aria-label={`Clients: ${group.title}`}
                       >
-                        {MODE_LABEL[mode]}
-                      </ToggleGroupItem>
-                    );
-                  })}
-                </ToggleGroup>
+                        {group.modes.map((mode) => {
+                          const absent = notInstalled(mode, installed);
+                          return (
+                            <ToggleGroupItem
+                              key={mode}
+                              value={mode}
+                              disabled={absent}
+                              unavailable={absent}
+                              title={
+                                absent
+                                  ? `Not installed: ${MODE_INFO[mode].missing}`
+                                  : MODE_INFO[mode].blurb
+                              }
+                            >
+                              {MODE_INFO[mode].label}
+                            </ToggleGroupItem>
+                          );
+                        })}
+                      </ToggleGroup>
+                    </div>
+                  ))}
+                </div>
               </Field>
-              <Field label="SDK retries">
+              <Field label="Retries">
                 <Select value={String(maxRetries)} onValueChange={(v) => setMaxRetries(Number(v))}>
-                  <SelectTrigger size="sm" className="mono w-20" aria-label="SDK retries">
+                  <SelectTrigger size="sm" className="mono w-20" aria-label="Retries">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -269,10 +396,28 @@ export function SdkCompare(props: SdkCompareProps) {
                   </SelectContent>
                 </Select>
               </Field>
-              <p className="text-xs text-muted-foreground sm:col-span-2">
-                Sent to the SDK as maxRetries. Raise it to watch the SDK retry a 429 or a server
-                error on its own schedule.
-              </p>
+              <div className="space-y-1 text-xs text-muted-foreground sm:col-span-2">
+                {missing.length > 0 && (
+                  <p className="text-warn-foreground">
+                    Not installed on the engine, so it can’t be picked:{' '}
+                    {missing
+                      .map((m) => `${MODE_INFO[m].label} (${MODE_INFO[m].missing})`)
+                      .join('; ')}
+                    .
+                  </p>
+                )}
+                {unstreamed.length > 0 && (
+                  <p>
+                    {listNames(unstreamed.map((m) => MODE_INFO[m].label))} will send this without
+                    streaming: {unstreamed.length === 1 ? 'its' : 'their'} docs sample doesn’t
+                    stream.
+                  </p>
+                )}
+                <p>
+                  Retries go to each client that has a retry setting. Raise it to watch a client
+                  retry a 429 or a server error on its own schedule.
+                </p>
+              </div>
             </div>
           }
           actions={
@@ -309,7 +454,8 @@ export function SdkCompare(props: SdkCompareProps) {
               </Empty>
             ) : (
               <Empty icon={GitCompareArrows}>
-                Send the same request as plain HTTP and through a real SDK to see where they differ.
+                Send the same request through the lab baseline and real clients to see where they
+                differ.
               </Empty>
             )
           ) : (
@@ -330,9 +476,9 @@ export function SdkCompare(props: SdkCompareProps) {
 }
 
 /**
- * The four official SDKs: what each can send, and the version installed. A
- * row whose SDK can send the API picked above is marked, so the Clients picker
- * below is never a surprise.
+ * Every client the docs offer, in three groups: what each can send, and the
+ * version installed. A row whose client can send the API picked above is
+ * marked, so the Clients picker below is never a surprise.
  */
 function SdkCoverage({
   currentSurfaceId,
@@ -346,54 +492,77 @@ function SdkCoverage({
   const usable = sdkModesFor(currentSurfaceId);
   return (
     <Card
-      title="The SDKs compared"
-      subtitle="Each one is checked against the same request sent as plain HTTP."
+      title="The clients compared"
+      subtitle="The clients our docs show customers. Each is checked against the lab’s own request."
       flush
     >
       <Table className="table-fixed text-xs">
         <TableHeader className="bg-muted/40">
           <TableRow>
-            <TableHead className="w-[26%]">SDK</TableHead>
-            <TableHead className="w-[22%]">Package</TableHead>
-            <TableHead className="w-[30%]">Can send</TableHead>
-            <TableHead className="w-[22%]">Installed version</TableHead>
+            <TableHead className="w-[28%]">Client</TableHead>
+            <TableHead className="w-[26%]">Package</TableHead>
+            <TableHead className="w-[22%]">Can send</TableHead>
+            <TableHead className="w-[24%]">Installed version</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {SDK_MODES.map((mode) => {
-            const current = usable.includes(mode);
-            const reported = installed?.[mode];
-            const version = reported ?? seen[mode] ?? null;
-            const missing = installed !== null && reported === null;
-            return (
-              <TableRow
-                key={mode}
-                data-state={current ? 'selected' : undefined}
-                className="hover:bg-transparent"
-              >
-                <TableCell className="text-foreground">
-                  <span className="inline-flex flex-wrap items-center gap-2">
-                    {MODE_LABEL[mode]}
-                    {current && <Chip tone="info">works with this API</Chip>}
-                  </span>
-                </TableCell>
-                <TableCell className="mono text-muted-foreground">{MODE_PACKAGE[mode]}</TableCell>
-                <TableCell className="text-muted-foreground">{COVERS[mode].join(', ')}</TableCell>
-                <TableCell
-                  className={cn(
-                    'mono',
-                    missing
-                      ? 'text-warn-foreground'
-                      : version !== null
-                        ? 'text-foreground'
-                        : 'text-muted-foreground',
-                  )}
-                >
-                  {missing ? 'not installed' : (version ?? 'unknown until the first send')}
+          {GROUPS.map((group) => (
+            <Fragment key={group.title}>
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={4} className="bg-muted/20 py-1.5 text-muted-foreground">
+                  {group.title}
                 </TableCell>
               </TableRow>
-            );
-          })}
+              {group.modes
+                .filter((mode) => mode !== 'raw')
+                .map((mode) => {
+                  const current = usable.includes(mode);
+                  const absent = notInstalled(mode, installed);
+                  const version = installed?.[mode] ?? seen[mode] ?? null;
+                  return (
+                    <TableRow
+                      key={mode}
+                      data-state={current ? 'selected' : undefined}
+                      className="hover:bg-transparent"
+                    >
+                      <TableCell className="text-foreground">
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          {MODE_INFO[mode].label}
+                          {current && <Chip tone="info">works with this API</Chip>}
+                          {NO_STREAM_MODES.includes(mode) && <Chip>doesn’t stream</Chip>}
+                        </span>
+                      </TableCell>
+                      <TableCell className="mono break-words text-muted-foreground">
+                        {MODE_INFO[mode].pkg}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {COVERS[mode].join(', ')}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          absent
+                            ? 'text-warn-foreground'
+                            : version !== null
+                              ? 'mono text-foreground'
+                              : 'text-muted-foreground',
+                        )}
+                      >
+                        {absent ? (
+                          <>
+                            Not installed
+                            <span className="block text-muted-foreground">
+                              {MODE_INFO[mode].missing}
+                            </span>
+                          </>
+                        ) : (
+                          (version ?? 'unknown until the first send')
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+            </Fragment>
+          ))}
         </TableBody>
       </Table>
     </Card>
@@ -452,7 +621,7 @@ function Divergence({ outcomes }: { outcomes: SdkOutcome[] }) {
               <Fragment key={r.mode}>
                 <TableRow className="border-b-0 hover:bg-transparent">
                   <TableCell className="mono truncate text-foreground">
-                    {MODE_LABEL[r.mode]}
+                    {MODE_INFO[r.mode].label}
                   </TableCell>
                   <TableCell className="mono text-foreground">{r.status ?? '—'}</TableCell>
                   <TableCell>
@@ -497,8 +666,12 @@ function OutcomeCard({ outcome, installed }: { outcome: SdkOutcome; installed: V
 
   return (
     <Card
-      title={version !== null ? `${MODE_LABEL[outcome.mode]} ${version}` : MODE_LABEL[outcome.mode]}
-      subtitle={MODE_BLURB[outcome.mode]}
+      title={
+        version !== null
+          ? `${MODE_INFO[outcome.mode].label} ${version}`
+          : MODE_INFO[outcome.mode].label
+      }
+      subtitle={MODE_INFO[outcome.mode].blurb}
       right={
         <StatusPill
           status={outcome.ok ? 'pass' : 'fail'}
@@ -532,7 +705,7 @@ function OutcomeCard({ outcome, installed }: { outcome: SdkOutcome; installed: V
 
         {outcome.sdkHeaders.length > 0 && (
           <div>
-            <SectionTitle>Headers the SDK added on its own</SectionTitle>
+            <SectionTitle>Headers the client added on its own</SectionTitle>
             <div className="flex flex-wrap gap-1">
               {outcome.sdkHeaders.map((h) => (
                 <Chip key={h}>{h}</Chip>
@@ -576,7 +749,7 @@ function OutcomeCard({ outcome, installed }: { outcome: SdkOutcome; installed: V
 
         {outcome.ok && outcome.result !== undefined && (
           <div>
-            <SectionTitle>What the SDK handed back</SectionTitle>
+            <SectionTitle>What the client handed back</SectionTitle>
             <Json value={outcome.result} maxHeight={180} />
           </div>
         )}

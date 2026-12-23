@@ -65,7 +65,7 @@
  */
 
 import { runWithSdk } from '@tokenshield/client';
-import type { ProbeOutcome, SdkMode } from '@tokenshield/client';
+import type { NodeSdkMode, ProbeOutcome } from '@tokenshield/client';
 
 /** The modes this probe can run. `raw` is the engine's own client, not ours. */
 const SDK_MODES = new Set<string>(['openai-sdk', 'anthropic-sdk']);
@@ -149,17 +149,12 @@ async function main(): Promise<number> {
   }
   const { job } = read;
 
-  const outcome: ProbeOutcome = await runWithSdk(
-    job.mode as Exclude<SdkMode, 'raw'>,
-    job.surfaceId,
-    job.body,
-    {
-      baseUrl: job.baseUrl,
-      secret: job.secret,
-      ...(job.maxRetries !== undefined ? { maxRetries: job.maxRetries } : {}),
-      ...(job.timeoutMs !== undefined ? { timeoutMs: job.timeoutMs } : {}),
-    },
-  );
+  const outcome: ProbeOutcome = await runWithSdk(job.mode as NodeSdkMode, job.surfaceId, job.body, {
+    baseUrl: job.baseUrl,
+    secret: job.secret,
+    ...(job.maxRetries !== undefined ? { maxRetries: job.maxRetries } : {}),
+    ...(job.timeoutMs !== undefined ? { timeoutMs: job.timeoutMs } : {}),
+  });
 
   process.stdout.write(JSON.stringify(outcome) + '\n');
   return 0;

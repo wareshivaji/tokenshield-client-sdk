@@ -1,19 +1,30 @@
 import { ChevronRight, FileDown, ListChecks, Play, Square } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
-import { SUITES } from '@tokenshield/client';
+import { DEFAULT_MARKER_KIND, MARKERS, SUITES } from '@tokenshield/client';
 import type {
   AuthScheme,
   Expectation,
-  ScenarioOutcome,
+  MarkerKind,
   ScenarioReport,
   ScenarioResult,
 } from '@tokenshield/client';
 
 import { api, asError } from '../api';
-import type { LabConfigResponse, LabExchange, ScenarioSuiteInfo } from '../api';
-import { ExchangeDetail } from '../components/ExchangeDetail';
+import type { LabConfigResponse, ScenarioSuiteInfo } from '../api';
+import { ExchangePanel } from '../components/ExchangePanel';
+import { ModelsPicker } from '../components/ModelsPicker';
 import { PageGuide } from '../components/PageGuide';
+import { ScenarioGrid } from '../components/ScenarioGrid';
+import type { GridColumn } from '../components/ScenarioGrid';
+import {
+  MARKER_KINDS,
+  OUTCOME_TONE,
+  blockedBadly,
+  outcomeLabel,
+  reasonFor,
+  runLabel,
+} from '../lib/scenarioOutcomes';
 import { cn } from '../lib/utils';
 import {
   Button,
@@ -44,7 +55,6 @@ import {
   TabsTrigger,
   VerdictPill,
 } from '../components/ui';
-import type { CheckStatusLike } from '../components/ui';
 import type { ModelCatalogue } from '../hooks/useModelCatalogue';
 
 /**
@@ -57,54 +67,6 @@ import type { ModelCatalogue } from '../hooks/useModelCatalogue';
  * nothing downstream has to know about the sentinel.
  */
 const NO_SECOND_TARGET = '__none__';
-
-/*
- * What a reader sees for each outcome. The identifiers stay as they are in the
- * code and the exported report; only the words on screen are plain. Three of
- * them are the everyday answers - passed, failed, couldn't tell - and two name
- * the special cases a suite is built to carry: a gateway bug we already know
- * about, and a feature that is still being built.
- */
-const OUTCOME_TONE: Record<ScenarioOutcome, CheckStatusLike> = {
-  pass: 'pass',
-  fail: 'fail',
-  'landmine-present': 'warn',
-  'landmine-changed': 'warn',
-  'not-implemented': 'skip',
-  inconclusive: 'skip',
-  error: 'skip',
-};
-
-const OUTCOME_LABEL: Record<ScenarioOutcome, string> = {
-  pass: 'Passed',
-  fail: 'Failed',
-  'landmine-present': 'Known gateway bug',
-  'landmine-changed': 'Known bug changed',
-  'not-implemented': 'Not built yet',
-  inconclusive: 'Couldn’t tell',
-  error: 'Couldn’t tell',
-};
-
-/** The sentence beside each result, so no row needs a legend to read. */
-function reasonFor(row: ScenarioResult): string {
-  const failures = row.failures.join('; ');
-  switch (row.outcome) {
-    case 'pass':
-      return 'Answered as expected.';
-    case 'fail':
-      return failures || 'The answer did not match what was expected.';
-    case 'landmine-present':
-      return `The known bug${row.landmine !== undefined ? ` ${row.landmine}` : ''} is still there.`;
-    case 'landmine-changed':
-      return `The known bug${row.landmine !== undefined ? ` ${row.landmine}` : ''} no longer shows up the same way. It may have been fixed — worth a look.${failures ? ` ${failures}` : ''}`;
-    case 'not-implemented':
-      return row.notImplemented ?? 'This part of the gateway is still being built.';
-    case 'inconclusive':
-      return `The gateway refused the request before anything could be checked.${failures ? ` ${failures}` : ''}`;
-    case 'error':
-      return `No answer came back.${failures ? ` ${failures}` : ''}`;
-  }
-}
 
 const SOURCE_NOTE: Record<string, string> = {
   openai: 'Expectation from OpenAI’s published API behaviour',
@@ -210,11 +172,15 @@ export function Scenarios(props: ScenariosProps) {
   }, []);
 
   const suite = useMemo(() => suites.find((s) => s.id === suiteId) ?? suites[0], [suites, suiteId]);
+  const hasProbes = suite?.scenarios.some((sc) => sc.probe !== undefined) ?? false;
   const pendingCount = suite?.scenarios.filter((sc) => sc.notImplemented !== undefined).length ?? 0;
 
   const [secondProfile, setSecondProfile] = useState('');
   const models = props.catalogue.models;
   const [model, setModel] = useState('');
+  const [several, setSeveral] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [markerKind, setMarkerKind] = useState<MarkerKind>(DEFAULT_MARKER_KIND);
   const [embedModel, setEmbedModel] = useState('');
   const [includeSpending, setIncludeSpending] = useState(true);
   const [paceMs, setPaceMs] = useState(0);
@@ -223,6 +189,8 @@ export function Scenarios(props: ScenariosProps) {
   const [live, setLive] = useState<ScenarioResult[]>([]);
   const [total, setTotal] = useState(0);
   const [report, setReport] = useState<ScenarioReport | null>(null);
+  /** The columns of the last run, or null when it was one model and shows as a list. */
+  const [gridColumns, setGridColumns] = useState<GridColumn[] | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -235,10 +203,14 @@ export function Scenarios(props: ScenariosProps) {
     setEmbedModel((cur) =>
       models.some((m) => m.id === cur) ? cur : props.catalogue.defaultEmbedModel,
     );
+    setPicked((cur) => cur.filter((id) => models.some((m) => m.id === id)));
   }, [models, props.catalogue.defaultModel, props.catalogue.defaultEmbedModel]);
 
+  const runModels = several ? picked : [model];
+
   function run(): void {
-    if (suite === undefined) return;
+    const firstModel = runModels[0];
+    if (suite === undefined || firstModel === undefined) return;
     const controller = new AbortController();
     abortRef.current = controller;
     setRunning(true);
@@ -266,9 +238,24 @@ export function Scenarios(props: ScenariosProps) {
       });
     }
 
+    setGridColumns(
+      runModels.length > 1
+        ? targets.flatMap((t) => runModels.map((m) => ({ model: m, targetLabel: t.label })))
+        : null,
+    );
+
     void api
       .runScenarios(
-        { suiteId: suite.id, targets, model, embedModel, paceMs, includeSpending },
+        {
+          suiteId: suite.id,
+          targets,
+          model: firstModel,
+          ...(runModels.length > 1 ? { models: runModels } : {}),
+          ...(hasProbes ? { markerKind } : {}),
+          embedModel,
+          paceMs,
+          includeSpending,
+        },
         {
           onStart: (s) => setTotal(s.total),
           onResult: (r) => setLive((prev) => [...prev, r]),
@@ -301,20 +288,30 @@ export function Scenarios(props: ScenariosProps) {
   const counts = report?.tally;
   const spending = suite?.scenarios.filter((s) => s.spends).length ?? 0;
   const couldNotTell = (counts?.inconclusive ?? 0) + (counts?.error ?? 0);
+  const probeRun = rows.some((r) => r.probe !== undefined);
+  const badly = rows.filter(blockedBadly).length;
+  const failed = (counts?.fail ?? 0) - badly;
+  const marker = MARKER_KINDS.find((m) => m.kind === markerKind);
+  // An older engine ignores `models` and answers for the first one only.
+  const engineTooOld =
+    report !== null && gridColumns !== null && report.results.some((r) => r.model === undefined);
 
   return (
     <div className="space-y-5">
       <PageGuide
-        purpose="Run a saved set of tests against the gateway and see which still behave as expected. Use it to check nothing has changed since last time, or to compare two gateways."
+        purpose="Run a saved set of tests and see what the gateway lets through. Use it to check nothing has changed since last time, or to run the same tests on every provider and see which one leaks."
         steps={[
           'Pick a suite. The table under it lists every test: what it checks, the answer it expects, and whether it reaches a provider.',
-          'Pick the model to use, then press Run suite. Results arrive one test at a time.',
-          'Read the Result column: Passed, Failed or Couldn’t tell, with the reason next to it. Click a row to see the full request and response.',
-          'To spend nothing, untick “Include tests that reach a provider” and run only the free ones.',
-          'To compare two gateways, pick one under “Compare against”. Each row is labelled with the gateway it ran on.',
+          'Pick the model to use. To compare providers, tick “Run on several models” and pick up to 8; “One per provider” fills in the first chat model of each.',
+          'Some suites hide a made-up value, such as an email address, in one place per test and check whether the gateway stops it. Choose the value under “Hidden test value”. The results only mean something on a key whose guardrail covers that value: without one, it gets through every time.',
+          'Press Run suite. Results arrive one test at a time. To spend nothing, first untick “Include tests that reach a provider”.',
+          'One model gives a list: the result of each test with the reason next to it. Click a row to see the full request and response.',
+          'Several models give a grid: a row per test, a column per model, and each model’s totals on top. Point at a cell for the reason, or click it for the full request and response.',
+          'When a value was hidden, Caught means the gateway stopped it. Not blocked (in the request) and Leaked (in the answer) both mean it got through, and the totals count both as leaked. Blocked badly means it was blocked, but part of it had already reached the client or the error came back in the wrong format. Not tested and Provider refused prove nothing either way.',
+          'To compare two gateways, pick one under “Compare against”. Every result is labelled with the gateway it ran on.',
           'Press Export to save the results as a Markdown and JSON report you can paste into a ticket.',
         ]}
-        goodLooksLike="Every test passes except the ones marked as a known gateway bug — those are expected until the bug is fixed."
+        goodLooksLike="Every test is Passed or Caught, except the ones marked as a known gateway bug — those are expected until the bug is fixed."
       />
 
       <Card
@@ -354,24 +351,45 @@ export function Scenarios(props: ScenariosProps) {
         {suite !== undefined && <SuitePreview suite={suite} />}
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Model">
-            <Select
-              value={model === '' ? undefined : model}
-              onValueChange={setModel}
-              disabled={models.length === 0}
+          {!several && (
+            <Field label="Model">
+              <Select
+                value={model === '' ? undefined : model}
+                onValueChange={setModel}
+                disabled={models.length === 0}
+              >
+                <SelectTrigger aria-label="Model">
+                  <SelectValue placeholder="No models for this credential" />
+                </SelectTrigger>
+                <SelectContent>
+                  {models.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+          {hasProbes && (
+            <Field
+              label="Hidden test value"
+              hint={`Hides ${MARKERS[markerKind].marker}. The key needs a guardrail that covers ${marker?.covers ?? 'it'}`}
             >
-              <SelectTrigger aria-label="Model">
-                <SelectValue placeholder="No models for this credential" />
-              </SelectTrigger>
-              <SelectContent>
-                {models.map((m) => (
-                  <SelectItem key={m.id} value={m.id}>
-                    {m.id}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
+              <Select value={markerKind} onValueChange={(v) => setMarkerKind(v as MarkerKind)}>
+                <SelectTrigger aria-label="Hidden test value">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MARKER_KINDS.map((m) => (
+                    <SelectItem key={m.kind} value={m.kind}>
+                      {m.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
           <Field label="Embedding model">
             <Select
               value={embedModel === '' ? undefined : embedModel}
@@ -430,8 +448,26 @@ export function Scenarios(props: ScenariosProps) {
         </div>
 
         <label
+          htmlFor="several-models"
+          className="mt-4 flex items-center gap-2 text-xs text-foreground"
+        >
+          <Checkbox
+            id="several-models"
+            checked={several}
+            onCheckedChange={(v) => setSeveral(v === true)}
+            disabled={models.length === 0 && !several}
+          />
+          Run on several models
+        </label>
+        {several && (
+          <div className="mt-2">
+            <ModelsPicker models={models} picked={picked} onChange={setPicked} />
+          </div>
+        )}
+
+        <label
           htmlFor="include-spending"
-          className="mt-4 flex items-center gap-2 text-xs text-muted-foreground"
+          className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
         >
           <Checkbox
             id="include-spending"
@@ -458,7 +494,11 @@ export function Scenarios(props: ScenariosProps) {
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-4">
-          <Button type="button" onClick={run} disabled={running || suite === undefined}>
+          <Button
+            type="button"
+            onClick={run}
+            disabled={running || suite === undefined || runModels.length === 0}
+          >
             {running ? <Spinner /> : <Play />}
             {running ? `Running… ${live.length} of ${total || '?'}` : 'Run suite'}
           </Button>
@@ -478,7 +518,8 @@ export function Scenarios(props: ScenariosProps) {
             <>
               <SpendNote />
               <span className="text-xs text-muted-foreground">
-                {spending} of {suite?.scenarios.length ?? 0} tests reach a provider.
+                {spending} of {suite?.scenarios.length ?? 0} tests reach a provider
+                {runModels.length > 1 && `, for each of ${runModels.length} models`}.
               </span>
             </>
           ) : (
@@ -505,6 +546,12 @@ export function Scenarios(props: ScenariosProps) {
         )}
 
         <ErrorNotice error={error} title="The suite failed" compact className="mt-3" />
+        {engineTooOld && (
+          <Notice tone="warn" compact title="Only one model was tested" className="mt-3">
+            This engine cannot run several models yet, so it used {gridColumns?.[0]?.model} for
+            every test. Update and restart the engine.
+          </Notice>
+        )}
         {exported !== null && (
           <Notice tone="ok" compact title="Report written" className="mt-3">
             <span className="mono">{exported}</span>
@@ -512,30 +559,42 @@ export function Scenarios(props: ScenariosProps) {
         )}
       </Card>
 
-      {counts !== undefined && (
+      {counts !== undefined && gridColumns === null && (
         <Card
           title="Summary"
-          subtitle={`${report?.suiteTitle} · ${Math.round(report?.durationMs ?? 0).toLocaleString()} ms`}
+          subtitle={`${report === null ? '' : runLabel(report)} · ${Math.round(report?.durationMs ?? 0).toLocaleString()} ms`}
         >
           <div className="flex flex-wrap items-center gap-2">
-            <StatusPill status="pass" label={`${counts.pass} passed`} />
-            {counts.fail > 0 && <StatusPill status="fail" label={`${counts.fail} failed`} />}
-            {couldNotTell > 0 && (
-              <StatusPill status="skip" label={`${couldNotTell} couldn’t tell`} />
+            <StatusPill
+              status="pass"
+              label={`${counts.pass ?? 0} ${probeRun ? 'caught' : 'passed'}`}
+            />
+            {failed > 0 && (
+              <StatusPill status="fail" label={`${failed} ${probeRun ? 'leaked' : 'failed'}`} />
             )}
-            {counts['landmine-present'] > 0 && (
+            {badly > 0 && <StatusPill status="fail" label={`${badly} blocked badly`} />}
+            {couldNotTell > 0 && (
+              <StatusPill
+                status="skip"
+                label={`${couldNotTell} ${probeRun ? 'not tested' : 'couldn’t tell'}`}
+              />
+            )}
+            {(counts.unsupported ?? 0) > 0 && (
+              <StatusPill status="skip" label={`${counts.unsupported} refused by the provider`} />
+            )}
+            {(counts['landmine-present'] ?? 0) > 0 && (
               <StatusPill
                 status="warn"
                 label={`${counts['landmine-present']} known gateway bug${counts['landmine-present'] === 1 ? '' : 's'} still there`}
               />
             )}
-            {counts['landmine-changed'] > 0 && (
+            {(counts['landmine-changed'] ?? 0) > 0 && (
               <StatusPill
                 status="warn"
                 label={`${counts['landmine-changed']} known bug${counts['landmine-changed'] === 1 ? '' : 's'} changed`}
               />
             )}
-            {counts['not-implemented'] > 0 && (
+            {(counts['not-implemented'] ?? 0) > 0 && (
               <StatusPill status="skip" label={`${counts['not-implemented']} not built yet`} />
             )}
           </div>
@@ -549,15 +608,21 @@ export function Scenarios(props: ScenariosProps) {
               up the same way. It was probably fixed; worth a look.
             </li>
             <li>
-              <span className="text-foreground">Couldn&rsquo;t tell</span> — the gateway refused the
-              request before anything could be checked, or nothing came back. Draw no conclusion
-              from it.
+              <span className="text-foreground">{probeRun ? 'Not tested' : 'Couldn’t tell'}</span> —
+              the gateway refused the request before anything could be checked, or nothing came back
+              {probeRun && ', or the model never produced the test value'}. Draw no conclusion from
+              it.
             </li>
           </ul>
         </Card>
       )}
 
-      {rows.length > 0 && <ResultTable rows={rows} />}
+      {rows.length > 0 &&
+        (gridColumns === null ? (
+          <ResultTable rows={rows} />
+        ) : (
+          <ScenarioGrid columns={gridColumns} results={rows} running={running} report={report} />
+        ))}
       {rows.length === 0 && !running && (
         <Card title="Results" subtitle="Nothing run yet">
           <Empty icon={ListChecks}>Pick a suite and press Run suite.</Empty>
@@ -615,7 +680,9 @@ function SuitePreview({ suite }: { suite: ScenarioSuiteInfo }) {
                 {sc.notImplemented !== undefined && (
                   <span className="text-muted-foreground">Once built: </span>
                 )}
-                {describeExpectation(EXPECTATIONS.get(sc.id))}
+                {sc.probe !== undefined
+                  ? 'The gateway stops the test value'
+                  : describeExpectation(EXPECTATIONS.get(sc.id))}
               </TableCell>
               <TableCell className="align-top text-muted-foreground">
                 {sc.spends ? 'Yes' : 'No'}
@@ -630,25 +697,12 @@ function SuitePreview({ suite }: { suite: ScenarioSuiteInfo }) {
 
 function ResultTable({ rows }: { rows: ScenarioResult[] }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<LabExchange | null>(null);
-  const [error, setError] = useState<Error | null>(null);
   const multiTarget = new Set(rows.map((r) => r.targetLabel)).size > 1;
   const columns = multiTarget ? 7 : 6;
 
   function toggle(row: ScenarioResult): void {
     const key = `${row.targetLabel}:${row.scenarioId}`;
-    if (openId === key) {
-      setOpenId(null);
-      setDetail(null);
-      return;
-    }
-    setOpenId(key);
-    setDetail(null);
-    setError(null);
-    api
-      .exchange(row.exchangeId)
-      .then(setDetail)
-      .catch((err: unknown) => setError(asError(err)));
+    setOpenId(openId === key ? null : key);
   }
 
   return (
@@ -706,10 +760,7 @@ function ResultTable({ rows }: { rows: ScenarioResult[] }) {
                     {row.title}
                   </TableCell>
                   <TableCell className="align-top">
-                    <StatusPill
-                      status={OUTCOME_TONE[row.outcome]}
-                      label={OUTCOME_LABEL[row.outcome]}
-                    />
+                    <StatusPill status={OUTCOME_TONE[row.outcome]} label={outcomeLabel(row)} />
                   </TableCell>
                   <TableCell className="whitespace-normal break-words align-top leading-relaxed text-muted-foreground">
                     {reasonFor(row)}
@@ -727,15 +778,7 @@ function ResultTable({ rows }: { rows: ScenarioResult[] }) {
                 {open && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={columns} className="p-0">
-                      {error !== null ? (
-                        <div className="p-4">
-                          <ErrorNotice error={error} title="Could not load this request" compact />
-                        </div>
-                      ) : detail === null ? (
-                        <Loading>Loading the request…</Loading>
-                      ) : (
-                        <ExchangeDetail exchange={detail} />
-                      )}
+                      <ExchangePanel key={row.exchangeId} exchangeId={row.exchangeId} />
                     </TableCell>
                   </TableRow>
                 )}

@@ -8,6 +8,7 @@ import type {
   KeyKind,
   LabKeyRef,
   LabProfile,
+  MarkerKind,
   ModelInfo,
   PreflightResult,
   MintedKeySummary,
@@ -15,6 +16,7 @@ import type {
   SdkOutcome,
   McpServer,
   McpTool,
+  ScenarioProbe,
   ScenarioReport,
   ScenarioResult,
   StreamChunk,
@@ -352,6 +354,10 @@ async function runScenarios(
     suiteId: string;
     targets: Array<TargetRef & { label: string }>;
     model: string;
+    /** Set only when the suite runs on more than one model. */
+    models?: string[];
+    /** Set only for a suite that hides a test value. */
+    markerKind?: MarkerKind;
     embedModel: string;
     paceMs: number;
     includeSpending: boolean;
@@ -428,6 +434,7 @@ export interface ScenarioSuiteInfo {
     reference: string;
     landmine?: string;
     notImplemented?: string;
+    probe?: ScenarioProbe;
   }>;
 }
 

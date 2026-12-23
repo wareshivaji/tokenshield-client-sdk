@@ -346,18 +346,43 @@ export const OPENAI_SDK_SURFACES = ['chat.completions', 'responses'] as const;
 export const ANTHROPIC_SDK_SURFACES: readonly string[] = ['messages'];
 
 /**
- * Each vendor SDK in both languages: `openai-sdk` / `anthropic-sdk` are the Node
- * packages the probe drives, `openai-python` / `anthropic-python` the official
- * Python packages the engine drives in-process. Mirrors `sdk_modes_for` in the
- * engine's `surfaces.py` — same modes, same order.
+ * The clients each surface can be sent with, besides `raw`, in the order the UI
+ * offers them. For chat completions and responses these are the clients our
+ * docs tell customers they can use, with the docs' order (cloudgov-ui
+ * models/model-samples.ts, CLIENTS and CLIENTS_FOR): every one for chat
+ * completions, four for responses. Messages keeps the Anthropic SDK in Node and
+ * Python. Mirrors `CLIENT_MODES` in the engine's `surfaces.py` — same modes,
+ * same order; a test there compares the two.
+ */
+export const CLIENT_MODES: Readonly<Record<string, readonly ExchangeMode[]>> = {
+  'chat.completions': [
+    'openai-python',
+    'langchain',
+    'openai-sdk',
+    'curl',
+    'requests',
+    'langgraph',
+    'llamaindex',
+    'go-openai',
+    'litellm',
+    'crewai',
+    'openai-agents',
+  ],
+  responses: ['openai-python', 'openai-sdk', 'curl', 'requests'],
+  messages: ['anthropic-sdk', 'anthropic-python'],
+};
+
+/**
+ * Clients whose docs sample does not stream, so they send the request without
+ * streaming whatever the body says (`noStream` in the docs' CLIENTS). Mirrors
+ * NO_STREAM_MODES in the engine's frameworks.py and cliclients.py together.
+ */
+export const NO_STREAM_MODES: readonly ExchangeMode[] = ['go-openai', 'crewai', 'openai-agents'];
+
+/**
+ * The clients that can send this surface: `raw`, the lab's own baseline, first,
+ * then `CLIENT_MODES`. Mirrors `sdk_modes_for` in the engine's `surfaces.py`.
  */
 export function sdkModesFor(surfaceId: string): ExchangeMode[] {
-  const modes: ExchangeMode[] = ['raw'];
-  if ((OPENAI_SDK_SURFACES as readonly string[]).includes(surfaceId)) {
-    modes.push('openai-sdk', 'openai-python');
-  }
-  if ((ANTHROPIC_SDK_SURFACES as readonly string[]).includes(surfaceId)) {
-    modes.push('anthropic-sdk', 'anthropic-python');
-  }
-  return modes;
+  return ['raw', ...(CLIENT_MODES[surfaceId] ?? [])];
 }

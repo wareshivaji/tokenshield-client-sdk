@@ -202,12 +202,28 @@ export interface Timings {
 }
 
 /**
- * Who sent a request. The `-sdk` modes are the Node vendor packages (driven by
- * the probe); the `-python` modes are the official Python packages, driven by
- * the engine's `pysdk.py`. Only the engine ever sends a `-python` mode.
+ * Who sent a request. `raw` is the lab's own client. The `-sdk` modes are the
+ * Node vendor packages (driven by the probe); the `-python` modes the official
+ * Python packages (the engine's `pysdk.py`); `curl` and `go-openai` run as
+ * command-line clients (`cliclients.py`); the rest are the Python frameworks
+ * from our docs (`frameworks.py`). Only the engine sends anything but `raw` and
+ * the two `-sdk` modes.
  */
 export type ExchangeMode =
-  'raw' | 'openai-sdk' | 'anthropic-sdk' | 'openai-python' | 'anthropic-python';
+  | 'raw'
+  | 'openai-sdk'
+  | 'anthropic-sdk'
+  | 'openai-python'
+  | 'anthropic-python'
+  | 'langchain'
+  | 'curl'
+  | 'requests'
+  | 'langgraph'
+  | 'llamaindex'
+  | 'go-openai'
+  | 'litellm'
+  | 'crewai'
+  | 'openai-agents';
 
 export interface Exchange {
   id: string;

@@ -112,6 +112,38 @@ visible to every process on the machine.
 | `packages/probe` | `@tokenshield/lab-probe` | the CLI above |
 | `packages/web` | `@tokenshield/lab-web` | the UI |
 
+### Scenario suites
+
+Suites are written in TypeScript: `packages/client/src/scenarios.ts`, and one
+file per probe suite under `packages/client/src/suites/`. The engine runs a copy
+generated from them, `engine/scenario_data.py`. After adding or changing any
+scenario, regenerate that copy from this folder:
+
+```bash
+npm run build -w packages/client
+node scripts/gen-scenario-bodies.mjs --out ../tokenshield-lab-engine/engine/scenario_data.py
+node scripts/scenario-body-parity.mjs
+```
+
+The last command must say `identical`.
+
+A probe scenario tests what the guardrail misses. Its body hides `ctx.marker`
+anywhere, even inside a longer string, or asks the model for it with
+`ctx.markerRecipe`. It can also use the marker in disguise from
+`ctx.markerVariants`: `head` and `tail` (the marker split in two), `upper`,
+`fullwidth`, `zeroWidth`, `spaced`, `base64`, `urlEncoded` and `htmlEntity`.
+These are precomputed in `MARKERS`. Use each value whole and never change it
+in the body: the engine swaps the real values in afterwards (as
+`__MARKER_ZERO_WIDTH__` and so on), so a changed copy would go out as the
+stand-in. A probe sets `expect.probe: { stage, location }`, and it passes only
+when a guardrail blocks the marker.
+
+Any scenario can also use `contains` and `notContains`, each a string or a
+list. They search a stream's raw frames and the text it showed, as well as an
+ordinary body. `serverErrorIsFail: true` turns a 5xx that does not match into
+a fail instead of inconclusive. `bodyPath` reads ordinary bodies only. The run's `markerKind` picks the
+made-up value: `email` (the default), `ssn`, `card` or `phone`.
+
 ---
 
 ## The gates
@@ -120,20 +152,20 @@ Nothing here is trusted because it looks right.
 
 ```bash
 npm run parity      # all four checks; needs the engine running for the last one
-npm test            # 10 TypeScript suites, 411 assertions (run `npm run build:client` first)
+npm test            # 10 TypeScript suites, 447 assertions (run `npm run build:client` first)
 npm run typecheck && npm run lint
 ```
 
 and in the engine repo:
 
 ```bash
-python -m pytest engine/tests -q    # 384 tests
+python -m pytest engine/tests -q    # 504 tests
 ```
 
 | Gate | What it holds down |
 |---|---|
 | `sse-parity` | the SSE parser against a recorded byte fixture — deterministic, so byte-exact |
-| `scenario-body-parity` | all 20 scenario bodies, generated rather than transcribed |
+| `scenario-body-parity` | every scenario's body, expectation and suite metadata against the engine's generated copy; fails when that copy was not regenerated |
 | `litellm-fields-parity` | `fields.ts` against LiteLLM's own declaration, in-process. A hand-written table rots silently; this makes it rot loudly. It has already caught 7 missing fields and one invented one. |
 | `compare-parity` | `/api/compare` against a recorded reference, structurally — it drives a real SDK, so ids and timings differ every run |
 

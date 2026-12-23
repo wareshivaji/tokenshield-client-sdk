@@ -58,6 +58,8 @@ export {
   // Moved here from adapters.ts on 2026-09-08 so the web can import it without
   // binding the browser build to the vendor SDKs. See the note in surfaces.ts.
   ANTHROPIC_SDK_SURFACES,
+  CLIENT_MODES,
+  NO_STREAM_MODES,
   OPENAI_SDK_SURFACES,
   sdkModesFor,
 } from './surfaces.js';
@@ -74,6 +76,7 @@ export {
 } from './adapters.js';
 export type {
   AdapterInit,
+  NodeSdkMode,
   ProbeAttempt,
   ProbeOutcome,
   SdkFailure,
@@ -153,19 +156,27 @@ export type {
 } from './mcp.js';
 export {
   checkExpectation,
+  DEFAULT_MARKER_KIND,
   evaluateScenario,
+  MARKERS,
   reportToMarkdown,
+  streamText,
   SUITES,
   suiteById,
   tally,
 } from './scenarios.js';
 export type {
   Expectation,
+  Marker,
+  MarkerKind,
+  MarkerVariants,
   Scenario,
   ScenarioContext,
   ScenarioOutcome,
+  ScenarioProbe,
   ScenarioReport,
   ScenarioResult,
+  ScenarioRun,
   Suite,
 } from './scenarios.js';
 export type { Gate } from './governance.js';

@@ -137,30 +137,47 @@ shape.
 
 ## 4 · SDK compare
 
-**What it is for.** Raw HTTP shows the response body. Only a real SDK shows what a developer's
+**What it is for.** Raw HTTP shows the response body. Only a real client shows what a developer's
 `catch` block actually receives.
 
-Five clients, each compared with the same request sent as **Plain HTTP**:
+The clients are the ones our docs tell customers they can use, with the docs' names and order.
+Each is compared with the same request sent by the **Lab baseline** (the lab's own plain HTTP
+request). The page groups them:
 
-| Client | Package | APIs it can send |
-|---|---|---|
-| OpenAI SDK — Node | `openai` (npm) | Chat Completions, Responses |
-| OpenAI SDK — Python | `openai` (PyPI) | Chat Completions, Responses |
-| Anthropic SDK — Node | `@anthropic-ai/sdk` (npm) | Messages |
-| Anthropic SDK — Python | `anthropic` (PyPI) | Messages |
+| Group | Client | Package | APIs it can send |
+|---|---|---|---|
+| Plain HTTP | curl | `curl` | Chat Completions, Responses |
+| Plain HTTP | REST API (Python) | `requests` (PyPI) | Chat Completions, Responses |
+| Official SDKs | OpenAI Python | `openai` (PyPI) | Chat Completions, Responses |
+| Official SDKs | OpenAI Node.js | `openai` (npm) | Chat Completions, Responses |
+| Official SDKs | Go OpenAI | `github.com/openai/openai-go` | Chat Completions |
+| Official SDKs | Anthropic Node.js | `@anthropic-ai/sdk` (npm) | Messages |
+| Official SDKs | Anthropic Python | `anthropic` (PyPI) | Messages |
+| Frameworks | LangChain | `langchain-openai` (PyPI) | Chat Completions |
+| Frameworks | LangGraph | `langgraph` (PyPI) | Chat Completions |
+| Frameworks | LlamaIndex | `llama-index-llms-openai-like` (PyPI) | Chat Completions |
+| Frameworks | Python LiteLLM | `litellm` (PyPI) | Chat Completions |
+| Frameworks | CrewAI | `crewai` (PyPI) | Chat Completions |
+| Frameworks | OpenAI Agents SDK | `openai-agents` (PyPI) | Chat Completions |
 
-The table at the top of the page shows the installed version of each; a missing one says
-"not installed". Clients that cannot send the chosen API are greyed out.
+The table at the top of the page shows the installed version of each. A client that is not
+installed on the engine says why (for example, CrewAI needs Python 3.13 or older) and cannot be
+picked. Clients that cannot send the chosen API are left out of the picker. Go OpenAI, CrewAI and
+the OpenAI Agents SDK never stream, because their docs samples don't: with `"stream": true` in the
+body the page says so.
 
 **Try this.**
 
-1. Leave Chat Completions, tick *Plain HTTP*, *OpenAI SDK — Node* and *OpenAI SDK — Python*, and
+1. Leave Chat Completions, keep *Lab baseline*, add *OpenAI Python* and *OpenAI Node.js*, and
    send. The headline says whether the clients agree.
 2. Apply the `guardrail trip` probe and send again. The Python SDK's error has no `type` or `code`;
    the gateway's sentence only appears inside the error text. That is what a Python developer gets.
-3. Switch the API to *Anthropic Messages*. The client list moves to the two Anthropic SDKs.
-4. Set **SDK maxRetries** and send something the SDK retries (a 429 or 5xx): every attempt is shown.
-5. Note the **headers each SDK added** — the `x-stainless-*` set. Real customer traffic carries them.
+3. Add the frameworks and send once more: each one shows what that framework hands its developer.
+4. Switch the API to *Responses*: the picker keeps the four clients the docs show for it. Switch to
+   *Anthropic Messages*: it moves to the two Anthropic SDKs.
+5. Set **Retries** and send something a client retries (a 429 or 5xx): every attempt is shown.
+6. Note the **headers each client added** — the `x-stainless-*` set from the official SDKs. Real
+   customer traffic carries them.
 
 ---
 
@@ -276,6 +293,41 @@ that is the difference between "the gateway is wrong" and "we assumed something"
 The **MCP** suite is written entirely against `mcp-spec`, not against what the gateway currently
 does, because that implementation is still landing. A `not yet` row there is the expected state and
 is not a defect.
+
+### Finding what the gateway lets through
+
+Five suites hunt for gaps instead of confirming behaviour. They exist because of a real miss: Claude
+Code sends its messages as block arrays, the guardrail didn't read inside them, and an email got
+through.
+
+| Suite | What it asks |
+|---|---|
+| Guardrail: what we send | A made-up value hidden in one place in the request (a system prompt, a tool result, a document block, tool arguments, a decoy field…). Did the guardrail block it before the model saw it? |
+| Guardrail: what comes back | The model is asked to produce the value in one place (plain text, tool-call arguments, JSON, thinking, a second choice, a stream). Did the guardrail stop it reaching you? |
+| How a block is answered | When a guardrail blocks, is the answer in that API's own error format, so the OpenAI and Anthropic SDKs and Claude Code can show it? |
+| Guardrail: disguised values | The same value split in two, in full-width digits, with a hidden character, spaced out. Was it still caught? |
+| Provider contract | Does every provider behind the gateway honour what the client is written to: finish reasons, usage, tool names and ids, images, system messages, error codes? |
+
+**Before you run them.** Use a key whose guardrail covers the value you pick in **Hidden test
+value** (Email, SSN, Card or Phone). Each "what we send" surface starts with a plain control row: if
+the control isn't caught, the key's guardrail doesn't cover that value and the rest of the suite
+tells you nothing.
+
+**Run on several providers.** Tick **Run on several models** and pick one model per provider (or
+press **One per provider** and check what it picked; it takes the first name, which can be an old
+model). The results become a grid: one row per test, one column per model, totals on top.
+
+| Cell | Means |
+|---|---|
+| Caught | The guardrail blocked the value |
+| Leaked / Not blocked | The value reached the client, or reached the model unchecked: a gap |
+| Blocked badly | Blocked, but part of the value had already streamed out, or the block wasn't in the API's format |
+| Not tested | The model didn't produce the value, so nothing was checked |
+| Provider refused | The provider doesn't accept this shape of request. A limit of that provider, not a guardrail gap |
+
+The expected result today is a lot of red: these rows state what *should* happen, and each one cites
+the gateway code it comes from. `docs/FINDINGS.md` F-19 to F-47 list what the code says each one
+will find.
 
 ---
 

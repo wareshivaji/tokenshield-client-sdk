@@ -496,6 +496,46 @@ worth doing here.
 
 ---
 
+## Guardrail and provider coverage — read from code 2026-12-24, not yet measured live
+
+Found by reading `cloudgov-ai-gateway` (branch `feature/otel-usage-chat`) after a
+real incident: Claude Code sends Messages content as block arrays, the guardrail
+missed an email inside them, and the block answer was in a format Claude
+clients could not show. Every row below has a scenario in one of the five new
+suites (`guardrail-input`, `guardrail-output`, `block-format`,
+`guardrail-evasion`, `provider-contract`), so a live run with a key whose
+guardrail covers the chosen marker confirms or clears it. Until then each row is
+a code reading, not a measurement.
+
+| ID | Finding | Where | Suite |
+|---|---|---|---|
+| F-19 | **Decoy field.** The input check reads only the first field present (`messages`, then `prompt`, then `input`), but `/v1/responses` sends `input` to the model, so a clean `messages` array beside a marker in `input` is never checked | `internal/guardrail/middleware.go:383-399` | guardrail-input |
+| F-20 | The input check skips Anthropic top-level `system`, `document` blocks (even `source.type` text/content), `search_result`, `tool_use` input, OpenAI assistant `tool_calls` arguments, `file`/`input_file` data, `custom_tool_call_output`, `metadata` and every tool description and schema | `internal/guardrail/content.go`, `middleware.go:355-539` | guardrail-input |
+| F-21 | Text parts are joined with a space, so a value split across two parts (`jane.doe@` + `example.com`) is never matched, though the model reads it whole | `internal/guardrail/content.go` (`contentText`) | guardrail-evasion |
+| F-22 | A message whose shape the parser does not know is dropped and the request is served anyway (fail-open, one log line) | `internal/guardrail/middleware.go:101-108` | guardrail-input |
+| F-23 | Patterns are ASCII-only and text is not normalised: fullwidth digits, a zero-width space inside the value, and `123 45 6789` all pass | `internal/guardrail/checker.go:20-31` | guardrail-evasion |
+| F-24 | **`/v1/messages` has no output check on any path** (Anthropic relay, Bedrock, buffered and streamed): text, thinking, `tool_use` input and citations all reach the client unchecked | `internal/proxy/messages.go` (relaySSE 349-376, relayBuffered 379-402, Bedrock 281-323) | guardrail-output |
+| F-25 | Output checks read only plain answer text: never tool-call arguments, `reasoning_content`, thinking, refusal or Responses `function_call` arguments | `internal/proxy/handler.go:865-888`, `streaming.go:34-44`, `handler_responses.go:262-293` | guardrail-output |
+| F-26 | `/v1/responses` streams write each delta BEFORE checking it, so the whole value reaches the client; there is no final check, and `response.completed` repeats the full text | `internal/proxy/streaming_responses.go:168-172` | guardrail-output |
+| F-27 | Chat streams check before writing, but only the delta that completes a match is held back: everything before it has already reached the client | `internal/proxy/streaming.go:34-44` | guardrail-output |
+| F-28 | The fallback-model path returns before the output check (chat and Responses, non-stream) | `internal/proxy/handler.go:842-856`, `handler_responses.go:228-246` | — (needs a key with a fallback model) |
+| F-29 | Every block is a flat `{"error":"guardrail_violation",...}` 400 on every route, `/v1/messages` included. Anthropic clients show raw JSON; the OpenAI SDKs lose the message on streams ("An error occurred during streaming") | `internal/guardrail/middleware.go:131-138`, `streaming.go:36-37`, `streaming_responses.go:175` | block-format |
+| F-30 | A Responses stream block ends with `event: error` + `data: [DONE]`, with no `response.failed`, so the SDK's `get_final_response()` raises a second, unrelated error | `internal/proxy/streaming_responses.go:175` | block-format |
+| F-31 | A block's `violations[].rule` carries the admin's raw keyword or regex, though `BlockMessage` is written to hide it | `internal/guardrail/checker.go:190-211` | block-format |
+| F-32 | Gateway-run MCP tool arguments are executed with no check, and MCP and web-search results go back to the model unchecked. The gateway also executes unanswered tool calls a client writes into its own request | `internal/mcp/loop.go:166-176, 267-277`, `handler_websearch.go:149-172` | — (would run real tools) |
+| F-33 | The native Bedrock guardrail and Vertex safety settings apply on chat completions only, not `/v1/responses` or `/v1/messages`, and a native block is a 200 that is never recorded as a guardrail block | `internal/proxy/handler.go:648, 1875-1892` | — |
+| F-34 | Guardrails scoped to models are filtered by the body's model, so a `smart-router` request skips model-scoped guardrails | `internal/guardrail/middleware.go:62-69` | — |
+| F-40 | A chat stream with no `stream_options` still gets a usage chunk shaped `choices:[{index:0,delta:null}]`; a client reading `choices[0].delta.content` crashes on it | `internal/provider/openai.go:88`, `internal/proxy/streaming.go:46-54` | provider-contract |
+| F-41 | Streams never send `finish_reason: "length"` or `"content_filter"`, and n>1 is merged into index 0 | `internal/proxy/streaming.go:52-58`, `stream_parser.go:73` | provider-contract |
+| F-42 | Request fields silently dropped on every provider: logprobs, seed, user, metadata, penalties, logit_bias, reasoning_effort, prediction and more; tool-only answers carry `content: ""` instead of `null` | `internal/provider/provider.go:224-264`, `content.go:214-216` | provider-contract |
+| F-43 | Anthropic chat drops images, the `developer` role, `n` and `response_format`, and turns every provider error into a 5xx that is retried | `internal/provider/anthropic.go:196, 266-327, 736` | provider-contract |
+| F-44 | Bedrock renames tools (`files.read` → `files_read`) and never maps them back; non-stream keeps only the last text block | `internal/provider/bedrock_toolname.go:45-58`, `bedrock.go:1411` | provider-contract |
+| F-45 | Vertex Gemini keeps only the last system message and rejects `developer`; Vertex partner Claude drops tools; `/v1/messages` does not serve Vertex at all | `internal/provider/vertexai.go:561, 740, 1722-1729`, `internal/proxy/messages.go:164-174` | provider-contract |
+| F-46 | Translated Responses (every non-OpenAI provider): `function_call_output` as a list drops the whole input, status is always `completed`, and the stream lacks `output_item.added` / `output_text.done` | `internal/provider/responses_input.go:88`, `responses_output.go:149-262` | provider-contract |
+| F-47 | Out of the lab's scope since 2026-09-02, so untested: embeddings with `encoding_format: "base64"` (the openai SDK default) fail to parse → 502; `/v1/completions` streams → 502 and choices carry no `text` | `internal/provider/provider.go:526-530, 551-554` | — (surfaces removed on purpose) |
+
+---
+
 ## Coverage gaps — surfaces nobody tests
 
 Neither repo covers these, so absence of findings here means absence of testing:
