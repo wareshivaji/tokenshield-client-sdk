@@ -1,5 +1,6 @@
 import {
   Activity,
+  ChevronUp,
   FlaskConical,
   GitCompareArrows,
   Landmark,
@@ -409,15 +410,30 @@ export function App() {
             of every page, always open, pushing the actual work down the screen —
             and it is reference material you consult, not content you read.
           */}
-          {logOpen && (
+          {logOpen ? (
             <div className="max-h-[45vh] shrink-0 overflow-auto border-t border-border bg-sidebar p-4 animate-in fade-in-0 slide-in-from-bottom-2">
               <ExchangeLog
                 runs={runs}
                 total={runsTotal}
                 capacity={runsCapacity}
                 onRefresh={refreshRuns}
+                onMinimize={() => setLogOpen(false)}
               />
             </div>
+          ) : (
+            // Minimized: a thin bar where the drawer was, so it opens from where
+            // it closed, not only from the toggle at the far end of the top bar.
+            <button
+              type="button"
+              onClick={() => setLogOpen(true)}
+              aria-expanded={false}
+              className="flex h-9 shrink-0 items-center gap-2 border-t border-border bg-sidebar px-6 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ChevronUp aria-hidden className="size-3.5" />
+              Exchange log
+              <span className="mono rounded bg-muted px-1.5 py-0.5 text-2xs">{runsTotal}</span>
+              <span className="ml-auto">Open</span>
+            </button>
           )}
         </div>
       </div>

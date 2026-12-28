@@ -1,4 +1,4 @@
-import { ChevronRight, Inbox, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, Inbox, RefreshCw } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
 import { api, asError } from '../api';
@@ -27,11 +27,14 @@ export function ExchangeLog({
   total,
   capacity,
   onRefresh,
+  onMinimize,
 }: {
   runs: LabExchangeSummary[];
   total: number;
   capacity: number;
   onRefresh: () => void;
+  /** Shrinks the drawer to a thin bar. */
+  onMinimize?: () => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<LabExchange | null>(null);
@@ -58,9 +61,16 @@ export function ExchangeLog({
       title="Exchange log"
       subtitle={`${total} of ${capacity} kept in memory · nothing is written to a database`}
       right={
-        <IconButton label="Refresh the log" onClick={onRefresh} side="left">
-          <RefreshCw />
-        </IconButton>
+        <div className="flex items-center gap-1">
+          <IconButton label="Refresh the log" onClick={onRefresh} side="left">
+            <RefreshCw />
+          </IconButton>
+          {onMinimize !== undefined && (
+            <IconButton label="Minimize the log" onClick={onMinimize} side="left">
+              <ChevronDown />
+            </IconButton>
+          )}
+        </div>
       }
       flush
     >
