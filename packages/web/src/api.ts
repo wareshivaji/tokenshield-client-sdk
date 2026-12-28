@@ -44,6 +44,9 @@ export interface TargetRef {
 /** Where a workload identity token comes from. `token` is a pasted raw token. */
 export type WifProvider = 'aws' | 'gcp' | 'azure' | 'token';
 
+/** A cloud the engine can sign in with to make a token itself. */
+export type WifCloud = Exclude<WifProvider, 'token'>;
+
 export interface WifInfo {
   provider: WifProvider;
   audience: string | null;
@@ -530,6 +533,23 @@ export const api = {
    */
   addKey: (body: { alias: string; secret: string; kind: KeyKind | 'wif' }) =>
     json<LabKey & { warning?: string }>('/api/targets/keys', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * The engine signs in with the cloud login on its own machine, keeps the
+   * identity as a session key (a new token whenever the last one is about to
+   * expire), and returns the first token once, for copying.
+   */
+  makeWifToken: (body: {
+    alias: string;
+    provider: WifCloud;
+    audience: string;
+    subject: string;
+    region?: string;
+  }) =>
+    json<LabKey & { token: string; tokenMasked: string }>('/api/targets/wif', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

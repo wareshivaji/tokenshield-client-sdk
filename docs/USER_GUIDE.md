@@ -56,6 +56,8 @@ time on anything else.
    the dropdown says so.
 5. Try adding a key whose alias already exists. It is **refused**, not silently preferred.
 
+   To sign in with workload identity, press **+ add** next to *Credentials* and pick **Workload identity: make the token here**. Enter an alias, your AWS profile (blank = your default login), the audience from TokenShield › Settings › Workload Identity, and the region, then press **Make token**. The engine signs in with the AWS login on this machine, selects the new credential, and makes a fresh token whenever the last one is about to expire. **Copy token** gives you that first token for TokenShield's "Test a token" tab. Google Cloud and Azure work the same way with a service account or an app id.
+
 6. Read **MCP servers and tools for this key**. This is the sixth check, and it is free — 
    `GET /v1/mcp/servers` generates nothing. It answers *which servers, and which tools on them*,
    with the policy on each: `allow` in green, `block` in red, `ask` in amber.

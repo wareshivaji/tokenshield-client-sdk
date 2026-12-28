@@ -159,7 +159,7 @@ npm run typecheck && npm run lint
 and in the engine repo:
 
 ```bash
-python -m pytest engine/tests -q    # 504 tests
+python -m pytest engine/tests -q    # 513 tests
 ```
 
 | Gate | What it holds down |

@@ -1,11 +1,11 @@
-import { CircleCheck, Play, Plus, Trash, X } from 'lucide-react';
+import { Check, CircleCheck, Copy, KeyRound, Play, Plus, Trash, X } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { KeyKind } from '@tokenshield/client';
 
 import { api, asError, isCallKey, wifProviderLabel } from '../api';
-import type { LabKey, LabTargetProfile } from '../api';
+import type { LabKey, LabTargetProfile, WifCloud } from '../api';
 import { cn } from '../lib/utils';
 import {
   Button,
@@ -24,14 +24,36 @@ import {
   Spinner,
 } from './ui';
 
-type NewKeyKind = KeyKind | 'wif';
+/** `wif-make`: the engine makes the token itself, from the cloud login on its machine. */
+type NewKeyKind = KeyKind | 'wif' | 'wif-make';
 
-const SECRET_PLACEHOLDER: Record<NewKeyKind, string> = {
+const SECRET_PLACEHOLDER: Record<Exclude<NewKeyKind, 'wif-make'>, string> = {
   api: 'cg-ak-…',
   wif: 'Paste the raw token — ts-aws-v1.…, ts-azure-v1.… or a JWT',
   management: 'cg-mk-…',
   admin: 'Admin key',
 };
+
+/** What each cloud signs in as, for the "make the token here" form. */
+const SIGN_IN_AS: Record<WifCloud, { label: string; placeholder: string; hint: string }> = {
+  aws: {
+    label: 'AWS profile',
+    placeholder: 'default',
+    hint: 'Blank uses your default AWS login. If it has expired, run aws sso login first.',
+  },
+  gcp: {
+    label: 'Service account',
+    placeholder: 'bot@my-project.iam.gserviceaccount.com',
+    hint: 'gcloud must be signed in, with permission to make tokens for this account.',
+  },
+  azure: {
+    label: 'App id',
+    placeholder: '00000000-0000-0000-0000-000000000000',
+    hint: 'The TokenShield app registration. az must be signed in as a service principal.',
+  },
+};
+
+const CLOUD_NAME: Record<WifCloud, string> = { aws: 'AWS', gcp: 'Google Cloud', azure: 'Azure' };
 
 /**
  * Target *management* — adding and removing gateways and keys.
@@ -77,6 +99,15 @@ export function TargetPicker({
   const [keyError, setKeyError] = useState<Error | null>(null);
   const [keyNotice, setKeyNotice] = useState<string | null>(null);
 
+  // The "make the token here" form. None of these is a secret.
+  const [wifCloud, setWifCloud] = useState<WifCloud>('aws');
+  const [wifAudience, setWifAudience] = useState('');
+  const [wifSubject, setWifSubject] = useState('');
+  const [wifRegion, setWifRegion] = useState('');
+  // The token just made, held only until dismissed, for "Copy token".
+  const [made, setMade] = useState<{ alias: string; token: string; masked: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
   const [busy, setBusy] = useState(false);
 
   async function submitProfile(): Promise<void> {
@@ -97,6 +128,7 @@ export function TargetPicker({
   }
 
   async function submitKey(): Promise<void> {
+    if (keyKind === 'wif-make') return; // that form has its own button: makeToken
     setBusy(true);
     setKeyError(null);
     setKeyNotice(null);
@@ -110,6 +142,32 @@ export function TargetPicker({
       onTargetsChanged();
       if (isCallKey(created)) onKey(created.alias);
       if (created.warning !== undefined) setKeyNotice(created.warning);
+    } catch (err) {
+      setKeyError(asError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function makeToken(): Promise<void> {
+    setBusy(true);
+    setKeyError(null);
+    setKeyNotice(null);
+    setMade(null);
+    try {
+      const created = await api.makeWifToken({
+        alias: keyAliasInput,
+        provider: wifCloud,
+        audience: wifAudience,
+        subject: wifSubject,
+        region: wifCloud === 'aws' ? wifRegion : undefined,
+      });
+      setKeyAliasInput('');
+      setAddingKey(false);
+      onTargetsChanged();
+      onKey(created.alias);
+      setMade({ alias: created.alias, token: created.token, masked: created.tokenMasked });
+      setCopied(false);
     } catch (err) {
       setKeyError(asError(err));
     } finally {
@@ -245,60 +303,150 @@ export function TargetPicker({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="api">API key (cg-ak-)</SelectItem>
-                      <SelectItem value="wif">Workload identity token</SelectItem>
+                      <SelectItem value="wif-make">
+                        Workload identity: make the token here
+                      </SelectItem>
+                      <SelectItem value="wif">Workload identity: paste a token</SelectItem>
                       <SelectItem value="management">Management key (cg-mk-)</SelectItem>
                       <SelectItem value="admin">Admin key</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
               </div>
-              <Field
-                label={keyKind === 'wif' ? 'Token' : 'Secret'}
-                htmlFor="new-key-secret"
-                hint={
-                  keyKind === 'wif' ? (
-                    <>
-                      Sent as it is until it expires — then calls answer 401. For a token the engine
-                      builds fresh on every call, add{' '}
-                      <span className="mono">
-                        TSLAB_WIF_&lt;ALIAS&gt;=aws|&lt;audience&gt;|&lt;profile&gt;|&lt;region&gt;
-                      </span>{' '}
-                      (or <span className="mono">gcp</span> / <span className="mono">azure</span>)
-                      to <span className="mono">.env.local</span> instead.
-                    </>
-                  ) : undefined
-                }
-              >
-                <Input
-                  id="new-key-secret"
-                  className="mono"
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder={SECRET_PLACEHOLDER[keyKind]}
-                  value={keySecret}
-                  onChange={(e) => setKeySecret(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void submitKey();
-                  }}
-                />
-              </Field>
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={
-                    busy || keySecret.trim().length === 0 || keyAliasInput.trim().length === 0
-                  }
-                  onClick={() => void submitKey()}
-                >
-                  {keyKind === 'wif' ? 'Add token' : 'Add key'}
-                </Button>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Held in the engine&rsquo;s memory only — never written to .env.local, never sent
-                  back to this page, gone when it restarts.
-                </p>
-              </div>
+              {keyKind === 'wif-make' ? (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Cloud">
+                      <Select
+                        value={wifCloud}
+                        onValueChange={(v) => {
+                          setWifCloud(v as WifCloud);
+                          setWifSubject('');
+                        }}
+                      >
+                        <SelectTrigger aria-label="Cloud">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="aws">AWS</SelectItem>
+                          <SelectItem value="gcp">Google Cloud</SelectItem>
+                          <SelectItem value="azure">Azure</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field
+                      label={SIGN_IN_AS[wifCloud].label}
+                      htmlFor="new-wif-subject"
+                      hint={SIGN_IN_AS[wifCloud].hint}
+                    >
+                      <Input
+                        id="new-wif-subject"
+                        className="mono"
+                        spellCheck={false}
+                        placeholder={SIGN_IN_AS[wifCloud].placeholder}
+                        value={wifSubject}
+                        onChange={(e) => setWifSubject(e.target.value)}
+                      />
+                    </Field>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field
+                      label="Audience"
+                      htmlFor="new-wif-audience"
+                      hint="From TokenShield › Settings › Workload Identity. Not a secret."
+                    >
+                      <Input
+                        id="new-wif-audience"
+                        className="mono"
+                        spellCheck={false}
+                        placeholder="tokenshield:org:ts_…"
+                        value={wifAudience}
+                        onChange={(e) => setWifAudience(e.target.value)}
+                      />
+                    </Field>
+                    {wifCloud === 'aws' && (
+                      <Field
+                        label="Region"
+                        htmlFor="new-wif-region"
+                        hint="The region the token is signed for. Your issuer must allow it."
+                      >
+                        <Input
+                          id="new-wif-region"
+                          className="mono"
+                          spellCheck={false}
+                          placeholder="us-east-1"
+                          value={wifRegion}
+                          onChange={(e) => setWifRegion(e.target.value)}
+                        />
+                      </Field>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        busy ||
+                        keyAliasInput.trim().length === 0 ||
+                        wifAudience.trim().length === 0 ||
+                        (wifCloud !== 'aws' && wifSubject.trim().length === 0)
+                      }
+                      onClick={() => void makeToken()}
+                    >
+                      {busy ? <Spinner /> : <KeyRound />}
+                      {busy ? 'Signing in…' : 'Make token'}
+                    </Button>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      The engine signs in with the {CLOUD_NAME[wifCloud]} login on this machine, and
+                      makes a new token whenever the last one is about to expire. Gone when it
+                      restarts.
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Field
+                    label={keyKind === 'wif' ? 'Token' : 'Secret'}
+                    htmlFor="new-key-secret"
+                    hint={
+                      keyKind === 'wif'
+                        ? 'Sent as it is until it expires — then calls answer 401. For a token that ' +
+                          'renews itself, pick "make the token here" instead.'
+                        : undefined
+                    }
+                  >
+                    <Input
+                      id="new-key-secret"
+                      className="mono"
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={SECRET_PLACEHOLDER[keyKind]}
+                      value={keySecret}
+                      onChange={(e) => setKeySecret(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void submitKey();
+                      }}
+                    />
+                  </Field>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        busy || keySecret.trim().length === 0 || keyAliasInput.trim().length === 0
+                      }
+                      onClick={() => void submitKey()}
+                    >
+                      {keyKind === 'wif' ? 'Add token' : 'Add key'}
+                    </Button>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      Held in the engine&rsquo;s memory only — never written to .env.local, never
+                      sent back to this page, gone when it restarts.
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -361,6 +509,40 @@ export function TargetPicker({
             )}
           </div>
 
+          {made !== null && (
+            <Notice
+              tone="ok"
+              compact
+              className="mt-2"
+              title={`Token made and selected: ${made.alias}`}
+            >
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1">
+                  <span className="mono block truncate">{made.masked}</span>
+                  Copy it for TokenShield&rsquo;s &ldquo;Test a token&rdquo;. This copy works for
+                  about 15 minutes on AWS, an hour on Google Cloud and Azure; the lab makes its own
+                  new ones.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard
+                      .writeText(made.token)
+                      .then(() => setCopied(true))
+                      .catch(() => setCopied(false));
+                  }}
+                >
+                  {copied ? <Check className="text-ok-foreground" /> : <Copy />}
+                  {copied ? 'Copied' : 'Copy token'}
+                </Button>
+                <IconButton label="Dismiss" side="left" onClick={() => setMade(null)}>
+                  <X />
+                </IconButton>
+              </div>
+            </Notice>
+          )}
           <ErrorNotice error={keyError} compact className="mt-2" />
           {keyNotice !== null && (
             <Notice tone="warn" compact className="mt-2">
