@@ -15,6 +15,7 @@ import type { LabConfigResponse, ScenarioSuiteInfo } from '../api';
 import { ExchangePanel } from '../components/ExchangePanel';
 import { ModelsPicker } from '../components/ModelsPicker';
 import { PageGuide } from '../components/PageGuide';
+import { ModelListNote } from '../components/ModelListNote';
 import { ScenarioGrid } from '../components/ScenarioGrid';
 import type { GridColumn } from '../components/ScenarioGrid';
 import {
@@ -369,6 +370,12 @@ export function Scenarios(props: ScenariosProps) {
                   ))}
                 </SelectContent>
               </Select>
+              <ModelListNote
+                empty={models.length === 0}
+                error={props.catalogue.error}
+                loading={props.catalogue.loading}
+                onRetry={props.catalogue.reload}
+              />
             </Field>
           )}
           {hasProbes && (

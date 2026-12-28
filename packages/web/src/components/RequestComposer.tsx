@@ -5,6 +5,7 @@ import { gapsMovingTo, probesFor, unknownFieldsIn } from '@tokenshield/client';
 import type { SurfaceSpec } from '@tokenshield/client';
 
 import { cn } from '../lib/utils';
+import { ModelListNote } from './ModelListNote';
 import type { Composer } from '../hooks/useComposer';
 import {
   Button,
@@ -150,11 +151,12 @@ export function RequestComposer({
                 ))}
               </SelectContent>
             </Select>
-            {composer.modelsError !== null && (
-              <span className="mt-1 block text-xs text-warn-foreground">
-                {composer.modelsError}
-              </span>
-            )}
+            <ModelListNote
+              empty={composer.models.length === 0}
+              error={composer.modelsError}
+              loading={composer.modelsLoading}
+              onRetry={composer.reloadModels}
+            />
           </Field>
 
           <Field label="Prompt" htmlFor="composer-prompt">
@@ -254,12 +256,16 @@ export function RequestComposer({
         />
         <div className="mt-3 flex flex-wrap items-center gap-3">
           {actions}
-          {composer.parsed.ok ? (
-            sendHint
-          ) : (
+          {!composer.parsed.ok ? (
             <span className="mono text-xs text-fail-foreground">
               Not valid JSON: {composer.parsed.error}
             </span>
+          ) : composer.missingModel ? (
+            <span className="text-xs text-warn-foreground">
+              No model picked. Pick one above, or type one into the request body.
+            </span>
+          ) : (
+            sendHint
           )}
           {onSubmit !== undefined && (
             <span className="ml-auto text-2xs text-muted-foreground">

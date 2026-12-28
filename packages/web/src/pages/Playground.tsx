@@ -37,6 +37,8 @@ export function Playground(props: PlaygroundProps) {
     initialSurfaceId: 'chat.completions',
     models: props.catalogue.models,
     modelsError: props.catalogue.error,
+    modelsLoading: props.catalogue.loading,
+    reloadModels: props.catalogue.reload,
   });
 
   const [sending, setSending] = useState(false);
@@ -44,7 +46,7 @@ export function Playground(props: PlaygroundProps) {
   const [sendError, setSendError] = useState<Error | null>(null);
 
   function send(): void {
-    if (!composer.parsed.ok || sending) return;
+    if (!composer.parsed.ok || composer.missingModel || sending) return;
     setSending(true);
     setSendError(null);
     api
@@ -80,7 +82,11 @@ export function Playground(props: PlaygroundProps) {
           surfaces={SURFACES}
           showProbes
           actions={
-            <Button type="button" onClick={send} disabled={sending || !composer.parsed.ok}>
+            <Button
+              type="button"
+              onClick={send}
+              disabled={sending || !composer.parsed.ok || composer.missingModel}
+            >
               {sending ? <Spinner /> : <Send />}
               {sending ? 'Sending…' : `Send to ${surfaceLabel(composer.surface)}`}
             </Button>

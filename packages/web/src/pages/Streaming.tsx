@@ -82,6 +82,8 @@ export function Streaming(props: StreamingProps) {
     transform,
     models: props.catalogue.models,
     modelsError: props.catalogue.error,
+    modelsLoading: props.catalogue.loading,
+    reloadModels: props.catalogue.reload,
   });
 
   const [live, setLive] = useState<StreamChunk[]>([]);
@@ -91,7 +93,7 @@ export function Streaming(props: StreamingProps) {
   const abortRef = useRef<AbortController | null>(null);
 
   const start = useCallback(() => {
-    if (!composer.parsed.ok || abortRef.current !== null) return;
+    if (!composer.parsed.ok || composer.missingModel || abortRef.current !== null) return;
     const controller = new AbortController();
     abortRef.current = controller;
     setLive([]);
@@ -195,7 +197,11 @@ export function Streaming(props: StreamingProps) {
           }
           actions={
             <>
-              <Button type="button" onClick={start} disabled={streaming || !composer.parsed.ok}>
+              <Button
+                type="button"
+                onClick={start}
+                disabled={streaming || !composer.parsed.ok || composer.missingModel}
+              >
                 {streaming ? <Spinner /> : <Play />}
                 {streaming ? 'Streaming…' : 'Stream'}
               </Button>

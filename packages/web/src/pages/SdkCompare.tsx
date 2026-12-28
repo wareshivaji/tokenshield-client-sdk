@@ -218,6 +218,8 @@ export function SdkCompare(props: SdkCompareProps) {
     initialSurfaceId: 'chat.completions',
     models: props.catalogue.models,
     modelsError: props.catalogue.error,
+    modelsLoading: props.catalogue.loading,
+    reloadModels: props.catalogue.reload,
   });
 
   const available = useMemo(() => sdkModesFor(composer.surface.id), [composer.surface.id]);
@@ -280,7 +282,7 @@ export function SdkCompare(props: SdkCompareProps) {
   const unstreamed = streaming ? selected.filter((m) => NO_STREAM_MODES.includes(m)) : [];
 
   function run(): void {
-    if (!composer.parsed.ok || selected.length === 0 || running) return;
+    if (!composer.parsed.ok || composer.missingModel || selected.length === 0 || running) return;
     setRunning(true);
     setError(null);
     setOutcomes(null);
@@ -424,7 +426,9 @@ export function SdkCompare(props: SdkCompareProps) {
             <Button
               type="button"
               onClick={run}
-              disabled={running || !composer.parsed.ok || selected.length === 0}
+              disabled={
+                running || !composer.parsed.ok || composer.missingModel || selected.length === 0
+              }
             >
               {running ? <Spinner /> : <Play />}
               {running

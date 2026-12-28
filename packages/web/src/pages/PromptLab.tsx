@@ -8,6 +8,7 @@ import { api, asError, runPrompts } from '../api';
 import type { PromptCatalogue, PromptDryRun } from '../api';
 import { cn } from '../lib/utils';
 import { PageGuide } from '../components/PageGuide';
+import { ModelListNote } from '../components/ModelListNote';
 import {
   Button,
   Card,
@@ -229,6 +230,12 @@ export function PromptLab(props: PromptLabProps) {
                 ))}
               </SelectContent>
             </Select>
+            <ModelListNote
+              empty={models.length === 0}
+              error={props.catalogue.error}
+              loading={props.catalogue.loading}
+              onRetry={props.catalogue.reload}
+            />
           </Field>
 
           <Field label="APIs">
@@ -301,7 +308,7 @@ export function PromptLab(props: PromptLabProps) {
             type="button"
             size="sm"
             onClick={() => void run()}
-            disabled={running || estimate.calls === 0 || props.keyAlias === null}
+            disabled={running || estimate.calls === 0 || props.keyAlias === null || model === ''}
           >
             {running ? <Spinner /> : <Play />}
             {running ? 'Running…' : 'Run prompts'}

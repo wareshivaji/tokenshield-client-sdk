@@ -23,6 +23,9 @@ export interface Composer {
   setSurfaceId: (id: string) => void;
   models: ModelInfo[];
   modelsError: string | null;
+  modelsLoading: boolean;
+  /** Fetches the key's model list again, for the whole app. */
+  reloadModels: () => void;
   model: string;
   setModel: (model: string) => void;
   prompt: string;
@@ -34,6 +37,11 @@ export interface Composer {
   reset: () => void;
   applyProbe: (probe: Probe) => void;
   lastProbe: Probe | null;
+  /**
+   * No model picked and none in the body, on an API whose body takes one.
+   * Send waits for one: the gateway would only answer 404 "unknown model".
+   */
+  missingModel: boolean;
 }
 
 function pretty(value: unknown): string {
@@ -47,6 +55,8 @@ export interface UseComposerOptions {
   /** The key's catalogue, owned by the app shell. */
   models: ModelInfo[];
   modelsError?: string | null;
+  modelsLoading?: boolean;
+  reloadModels?: () => void;
   /**
    * Applied to the generated sample body — used by the Streaming page to fold
    * in `stream: true`. Memoise it, or the regeneration effect will loop.
@@ -95,6 +105,18 @@ export function useComposer(options: UseComposerOptions): Composer {
     }
   }, [bodyText]);
 
+  // Only when NOTHING was picked: a model typed into the body counts, and a
+  // body edited on purpose to drop the model is still sent as written.
+  const missingModel = useMemo(() => {
+    if (model !== '' || !parsed.ok) return false;
+    const sample: unknown = surface.sample('m', '');
+    if (sample === null || typeof sample !== 'object' || !('model' in sample)) return false;
+    const body: unknown = parsed.value;
+    const sent =
+      body !== null && typeof body === 'object' ? (body as { model?: unknown }).model : '';
+    return typeof sent !== 'string' || sent.trim() === '';
+  }, [model, parsed, surface]);
+
   const reset = useCallback(() => {
     setBodyText(build());
     setDirty(false);
@@ -120,6 +142,8 @@ export function useComposer(options: UseComposerOptions): Composer {
     },
     models,
     modelsError: options.modelsError ?? null,
+    modelsLoading: options.modelsLoading ?? false,
+    reloadModels: options.reloadModels ?? (() => undefined),
     model,
     setModel,
     prompt,
@@ -134,5 +158,6 @@ export function useComposer(options: UseComposerOptions): Composer {
     reset,
     applyProbe,
     lastProbe,
+    missingModel,
   };
 }
