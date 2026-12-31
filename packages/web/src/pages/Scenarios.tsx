@@ -1,9 +1,18 @@
 import { ChevronRight, FileDown, ListChecks, Play, Square } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
-import { DEFAULT_MARKER_KIND, MARKERS, SUITES } from '@tokenshield/client';
+import {
+  buildCompareTargets,
+  DEFAULT_MARKER_KIND,
+  gatewayInfo,
+  MARKERS,
+  SUITES,
+  wireScheme,
+} from '@tokenshield/client';
 import type {
   AuthScheme,
+  CompareColumn,
+  CompareRow,
   Expectation,
   MarkerKind,
   ScenarioReport,
@@ -12,7 +21,9 @@ import type {
 
 import { api, asError } from '../api';
 import type { LabConfigResponse, ScenarioSuiteInfo } from '../api';
+import { CompareGatewaysPicker } from '../components/CompareGatewaysPicker';
 import { ExchangePanel } from '../components/ExchangePanel';
+import { useGatewayKinds, useModelHint } from '../labContext';
 import { ModelsPicker } from '../components/ModelsPicker';
 import { PageGuide } from '../components/PageGuide';
 import { ModelListNote } from '../components/ModelListNote';
@@ -54,6 +65,8 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  ToggleGroup,
+  ToggleGroupItem,
   VerdictPill,
 } from '../components/ui';
 import type { ModelCatalogue } from '../hooks/useModelCatalogue';
@@ -140,10 +153,19 @@ interface ScenariosProps {
   config: LabConfigResponse;
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  scheme: AuthScheme | undefined;
+  /** The target bar's Bearer / x-api-key switch, for TokenShield rows in Compare gateways. */
+  toggleScheme: AuthScheme;
   onRecorded: () => void;
   catalogue: ModelCatalogue;
 }
+
+/**
+ * One gateway (the existing run: one or several models, optionally against a
+ * second gateway) or Compare gateways (up to six gateways, each with its own
+ * credential and model, for a proof of concept).
+ */
+type RunMode = 'models' | 'gateways';
 
 export function Scenarios(props: ScenariosProps) {
   // Fetched rather than imported, matching PromptLab: the engine decides which
@@ -186,6 +208,24 @@ export function Scenarios(props: ScenariosProps) {
   const [includeSpending, setIncludeSpending] = useState(true);
   const [paceMs, setPaceMs] = useState(0);
 
+  const [mode, setMode] = useState<RunMode>('models');
+  const [compareRows, setCompareRows] = useState<CompareRow[]>([]);
+  /** The columns of the last Compare gateways run, for its POC report. */
+  const [compareColumns, setCompareColumns] = useState<CompareColumn[] | null>(null);
+  const kinds = useGatewayKinds();
+  const modelHint = useModelHint();
+  const comparing = mode === 'gateways';
+  const compare = useMemo(
+    () =>
+      buildCompareTargets(compareRows, {
+        profiles: props.config.profiles,
+        keys: props.config.keys,
+        kinds,
+        scheme: props.toggleScheme,
+      }),
+    [compareRows, props.config.profiles, props.config.keys, kinds, props.toggleScheme],
+  );
+
   const [running, setRunning] = useState(false);
   const [live, setLive] = useState<ScenarioResult[]>([]);
   const [total, setTotal] = useState(0);
@@ -193,8 +233,10 @@ export function Scenarios(props: ScenariosProps) {
   /** The columns of the last run, or null when it was one model and shows as a list. */
   const [gridColumns, setGridColumns] = useState<GridColumn[] | null>(null);
   const [error, setError] = useState<Error | null>(null);
-  const [exported, setExported] = useState<string | null>(null);
+  /** The files the last export wrote. */
+  const [exported, setExported] = useState<string[] | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<Error | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Defaults come from the shared catalogue, which distinguishes chat models
@@ -209,8 +251,16 @@ export function Scenarios(props: ScenariosProps) {
 
   const runModels = several ? picked : [model];
 
+  /** Compare gateways starts from the gateway, credential and model in use. */
+  function pickMode(next: RunMode): void {
+    if (next === 'gateways' && compareRows.length === 0) {
+      setCompareRows([{ profileId: props.profileId, keyAlias: props.keyAlias, model }]);
+    }
+    setMode(next);
+  }
+
   function run(): void {
-    const firstModel = runModels[0];
+    const firstModel = comparing ? compare.targets[0]?.model : runModels[0];
     if (suite === undefined || firstModel === undefined) return;
     const controller = new AbortController();
     abortRef.current = controller;
@@ -220,29 +270,50 @@ export function Scenarios(props: ScenariosProps) {
     setReport(null);
     setError(null);
     setExported(null);
+    setExportError(null);
+    setCompareColumns(comparing ? compare.columns : null);
 
-    const targets = [
-      {
-        profileId: props.profileId,
-        keyAlias: props.keyAlias,
-        scheme: props.scheme,
-        label:
-          props.config.profiles.find((p) => p.id === props.profileId)?.label ?? props.profileId,
-      },
-    ];
-    if (secondProfile.length > 0 && secondProfile !== props.profileId) {
+    // Compare gateways: every target carries its own model, so the engine runs
+    // each gateway on its model and ignores `models`.
+    const targets: Array<{
+      profileId: string;
+      keyAlias: string | null;
+      scheme: AuthScheme | undefined;
+      label: string;
+      model?: string;
+    }> = comparing
+      ? compare.targets.map((t) => ({ ...t, scheme: t.scheme }))
+      : [
+          {
+            profileId: props.profileId,
+            keyAlias: props.keyAlias,
+            scheme: props.scheme,
+            label:
+              props.config.profiles.find((p) => p.id === props.profileId)?.label ?? props.profileId,
+          },
+        ];
+    if (!comparing && secondProfile.length > 0 && secondProfile !== props.profileId) {
+      const second = props.config.profiles.find((p) => p.id === secondProfile);
       targets.push({
         profileId: secondProfile,
         keyAlias: props.keyAlias,
-        scheme: props.scheme,
+        // Its own kind decides: TokenShield gets the switch, another kind its own key header.
+        scheme: wireScheme(gatewayInfo(second, kinds), props.toggleScheme),
         label: props.config.profiles.find((p) => p.id === secondProfile)?.label ?? secondProfile,
       });
     }
 
     setGridColumns(
-      runModels.length > 1
-        ? targets.flatMap((t) => runModels.map((m) => ({ model: m, targetLabel: t.label })))
-        : null,
+      comparing
+        ? compare.columns.map((c) => ({
+            model: c.model,
+            targetLabel: c.targetLabel,
+            kind: c.kind,
+            kindLabel: c.kindLabel,
+          }))
+        : runModels.length > 1
+          ? targets.flatMap((t) => runModels.map((m) => ({ model: m, targetLabel: t.label })))
+          : null,
     );
 
     void api
@@ -251,7 +322,7 @@ export function Scenarios(props: ScenariosProps) {
           suiteId: suite.id,
           targets,
           model: firstModel,
-          ...(runModels.length > 1 ? { models: runModels } : {}),
+          ...(!comparing && runModels.length > 1 ? { models: runModels } : {}),
           ...(hasProbes ? { markerKind } : {}),
           embedModel,
           paceMs,
@@ -278,10 +349,32 @@ export function Scenarios(props: ScenariosProps) {
 
   function exportReport(): void {
     setExporting(true);
+    setExportError(null);
     api
       .exportReport()
-      .then((r) => setExported(r.mdPath))
-      .catch((err: unknown) => setError(asError(err)))
+      .then((r) => setExported([r.mdPath]))
+      .catch((err: unknown) => setExportError(asError(err)))
+      .finally(() => setExporting(false));
+  }
+
+  /**
+   * The POC report for the last run: the engine writes each gateway's summary,
+   * its kind and model, the suite, the test value and the date.
+   */
+  function exportPoc(): void {
+    if (report === null || compareColumns === null) return;
+    setExporting(true);
+    setExportError(null);
+    api
+      .exportPoc()
+      .then((r) =>
+        setExported(
+          Object.entries(r)
+            .filter(([k, v]) => k.endsWith('Path') && typeof v === 'string')
+            .map(([, v]) => v as string),
+        ),
+      )
+      .catch((err: unknown) => setExportError(asError(err)))
       .finally(() => setExporting(false));
   }
 
@@ -295,7 +388,17 @@ export function Scenarios(props: ScenariosProps) {
   const marker = MARKER_KINDS.find((m) => m.kind === markerKind);
   // An older engine ignores `models` and answers for the first one only.
   const engineTooOld =
-    report !== null && gridColumns !== null && report.results.some((r) => r.model === undefined);
+    report !== null &&
+    gridColumns !== null &&
+    compareColumns === null &&
+    report.results.some((r) => r.model === undefined);
+  // An older engine ignores each gateway's own model and uses the first for all.
+  const ignoredTargetModels =
+    report !== null &&
+    compareColumns !== null &&
+    report.results.some(
+      (r) => r.model !== compareColumns.find((c) => c.targetLabel === r.targetLabel)?.model,
+    );
 
   return (
     <div className="space-y-5">
@@ -310,7 +413,8 @@ export function Scenarios(props: ScenariosProps) {
           'Several models give a grid: a row per test, a column per model, and each model’s totals on top. Point at a cell for the reason, or click it for the full request and response.',
           'When a value was hidden, Caught means the gateway stopped it. Not blocked (in the request) and Leaked (in the answer) both mean it got through, and the totals count both as leaked. Blocked badly means it was blocked, but part of it had already reached the client or the error came back in the wrong format. Not tested and Provider refused prove nothing either way.',
           'To compare two gateways, pick one under “Compare against”. Every result is labelled with the gateway it ran on.',
-          'Press Export to save the results as a Markdown and JSON report you can paste into a ticket.',
+          'For a proof of concept across gateways (TokenShield, LiteLLM, OpenRouter and others), choose Compare gateways, add up to 6 rows of gateway, credential and model, and run any suite. Each gateway gets a column and a summary at the top.',
+          'Press Export to save the results as a Markdown and JSON report you can paste into a ticket. After a Compare gateways run, Export POC report saves a Markdown and CSV summary per gateway.',
         ]}
         goodLooksLike="Every test is Passed or Caught, except the ones marked as a known gateway bug — those are expected until the bug is fixed."
       />
@@ -319,7 +423,19 @@ export function Scenarios(props: ScenariosProps) {
         title="Suite"
         subtitle={suite?.description ?? ''}
         right={
-          report !== null ? (
+          report !== null && compareColumns !== null ? (
+            <Button
+              type="button"
+              onClick={exportPoc}
+              disabled={exporting}
+              variant="outline"
+              size="sm"
+              title="Writes the report as Markdown, CSV and JSON, one summary per gateway, to out/ — the lab's only disk write"
+            >
+              {exporting ? <Spinner /> : <FileDown />}
+              Export POC report
+            </Button>
+          ) : report !== null ? (
             <Button
               type="button"
               onClick={exportReport}
@@ -351,9 +467,40 @@ export function Scenarios(props: ScenariosProps) {
 
         {suite !== undefined && <SuitePreview suite={suite} />}
 
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <ToggleGroup
+            type="single"
+            value={mode}
+            onValueChange={(v) => {
+              if (v === 'models' || v === 'gateways') pickMode(v);
+            }}
+            aria-label="What to run"
+          >
+            <ToggleGroupItem value="models">One gateway</ToggleGroupItem>
+            <ToggleGroupItem value="gateways">Compare gateways</ToggleGroupItem>
+          </ToggleGroup>
+          <span className="text-xs text-muted-foreground">
+            {comparing
+              ? 'The same suite on up to 6 gateways, each with its own credential and model.'
+              : 'The gateway in the bar above, on one model or several.'}
+          </span>
+        </div>
+
+        {comparing && (
+          <div className="mt-4">
+            <CompareGatewaysPicker
+              rows={compareRows}
+              onChange={setCompareRows}
+              profiles={props.config.profiles}
+              keys={props.config.keys}
+              scheme={props.toggleScheme}
+            />
+          </div>
+        )}
+
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {!several && (
-            <Field label="Model">
+          {!comparing && !several && (
+            <Field label="Model" hint={modelHint}>
               <Select
                 value={model === '' ? undefined : model}
                 onValueChange={setModel}
@@ -415,26 +562,28 @@ export function Scenarios(props: ScenariosProps) {
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Compare against" hint="Run the same suite on a second gateway">
-            <Select
-              value={secondProfile === '' ? NO_SECOND_TARGET : secondProfile}
-              onValueChange={(v) => setSecondProfile(v === NO_SECOND_TARGET ? '' : v)}
-            >
-              <SelectTrigger aria-label="Compare against">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_SECOND_TARGET}>Nothing — one gateway only</SelectItem>
-                {props.config.profiles
-                  .filter((p) => p.id !== props.profileId)
-                  .map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.label}
-                    </SelectItem>
-                  ))}
-              </SelectContent>
-            </Select>
-          </Field>
+          {!comparing && (
+            <Field label="Compare against" hint="Run the same suite on a second gateway">
+              <Select
+                value={secondProfile === '' ? NO_SECOND_TARGET : secondProfile}
+                onValueChange={(v) => setSecondProfile(v === NO_SECOND_TARGET ? '' : v)}
+              >
+                <SelectTrigger aria-label="Compare against">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_SECOND_TARGET}>Nothing — one gateway only</SelectItem>
+                  {props.config.profiles
+                    .filter((p) => p.id !== props.profileId)
+                    .map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.label}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
           <Field
             label="Pause between tests"
             hint="Raise it if the key has a requests-per-minute cap"
@@ -454,19 +603,21 @@ export function Scenarios(props: ScenariosProps) {
           </Field>
         </div>
 
-        <label
-          htmlFor="several-models"
-          className="mt-4 flex items-center gap-2 text-xs text-foreground"
-        >
-          <Checkbox
-            id="several-models"
-            checked={several}
-            onCheckedChange={(v) => setSeveral(v === true)}
-            disabled={models.length === 0 && !several}
-          />
-          Run on several models
-        </label>
-        {several && (
+        {!comparing && (
+          <label
+            htmlFor="several-models"
+            className="mt-4 flex items-center gap-2 text-xs text-foreground"
+          >
+            <Checkbox
+              id="several-models"
+              checked={several}
+              onCheckedChange={(v) => setSeveral(v === true)}
+              disabled={models.length === 0 && !several}
+            />
+            Run on several models
+          </label>
+        )}
+        {!comparing && several && (
           <div className="mt-2">
             <ModelsPicker models={models} picked={picked} onChange={setPicked} />
           </div>
@@ -504,7 +655,11 @@ export function Scenarios(props: ScenariosProps) {
           <Button
             type="button"
             onClick={run}
-            disabled={running || suite === undefined || runModels.length === 0}
+            disabled={
+              running ||
+              suite === undefined ||
+              (comparing ? compare.targets.length === 0 : runModels.length === 0)
+            }
           >
             {running ? <Spinner /> : <Play />}
             {running ? `Running… ${live.length} of ${total || '?'}` : 'Run suite'}
@@ -526,12 +681,23 @@ export function Scenarios(props: ScenariosProps) {
               <SpendNote />
               <span className="text-xs text-muted-foreground">
                 {spending} of {suite?.scenarios.length ?? 0} tests reach a provider
-                {runModels.length > 1 && `, for each of ${runModels.length} models`}.
+                {comparing
+                  ? compare.targets.length > 1 && `, on each of ${compare.targets.length} gateways`
+                  : runModels.length > 1 && `, for each of ${runModels.length} models`}
+                .
               </span>
             </>
           ) : (
             <span className="text-xs text-muted-foreground">
               One test at a time, so a key with a rate limit is not overrun.
+            </span>
+          )}
+          {/* A row that cannot run is left out of the run, and that is said here. */}
+          {comparing && compare.targets.length < compareRows.length && (
+            <span className="text-xs text-warn-foreground">
+              {compare.targets.length === 0
+                ? 'Finish a row first: a gateway, a credential and a model.'
+                : `${compare.targets.length} of ${compareRows.length} gateways are ready. The others are left out until their row is finished.`}
             </span>
           )}
         </div>
@@ -559,9 +725,34 @@ export function Scenarios(props: ScenariosProps) {
             every test. Update and restart the engine.
           </Notice>
         )}
+        {ignoredTargetModels && (
+          <Notice
+            tone="warn"
+            compact
+            title="Each gateway did not get its own model"
+            className="mt-3"
+          >
+            This engine cannot run each gateway on its own model yet, so some cells stay empty.
+            Update and restart the engine.
+          </Notice>
+        )}
+        <ErrorNotice
+          error={exportError}
+          title="Could not write the report"
+          compact
+          className="mt-3"
+        />
         {exported !== null && (
           <Notice tone="ok" compact title="Report written" className="mt-3">
-            <span className="mono">{exported}</span>
+            {exported.length === 0 ? (
+              <span>The engine wrote the report but did not say where.</span>
+            ) : (
+              exported.map((path) => (
+                <span key={path} className="mono block break-all">
+                  {path}
+                </span>
+              ))
+            )}
           </Notice>
         )}
       </Card>
@@ -628,7 +819,13 @@ export function Scenarios(props: ScenariosProps) {
         (gridColumns === null ? (
           <ResultTable rows={rows} />
         ) : (
-          <ScenarioGrid columns={gridColumns} results={rows} running={running} report={report} />
+          <ScenarioGrid
+            columns={gridColumns}
+            results={rows}
+            running={running}
+            report={report}
+            byGateway={compareColumns !== null}
+          />
         ))}
       {rows.length === 0 && !running && (
         <Card title="Results" subtitle="Nothing run yet">
@@ -779,13 +976,19 @@ function ResultTable({ rows }: { rows: ScenarioResult[] }) {
                     </div>
                   </TableCell>
                   <TableCell className="mono align-top text-muted-foreground">
-                    {row.totalMs} ms
+                    {row.notAvailable === true ? '—' : `${row.totalMs} ms`}
                   </TableCell>
                 </TableRow>
                 {open && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={columns} className="p-0">
-                      <ExchangePanel key={row.exchangeId} exchangeId={row.exchangeId} />
+                      {row.exchangeId !== null ? (
+                        <ExchangePanel key={row.exchangeId} exchangeId={row.exchangeId} />
+                      ) : (
+                        <p className="px-4 py-3 text-muted-foreground">
+                          Nothing was sent, so there is no exchange to show.
+                        </p>
+                      )}
                     </TableCell>
                   </TableRow>
                 )}

@@ -41,7 +41,7 @@ import type { CheckStatusLike } from '../components/ui';
 interface GovernanceProps {
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  scheme: AuthScheme | undefined;
   keys: LabKey[];
   /** The key's models, for the two cards that send a chat request. Optional: without it they take a typed model id. */
   catalogue?: ModelCatalogue;
@@ -50,7 +50,7 @@ interface GovernanceProps {
   onRecorded: () => void;
 }
 
-type Target = { profileId: string; keyAlias: string | null; scheme: AuthScheme };
+type Target = { profileId: string; keyAlias: string | null; scheme: AuthScheme | undefined };
 
 /**
  * A made-up US social security number in the 900 range, which is never issued.

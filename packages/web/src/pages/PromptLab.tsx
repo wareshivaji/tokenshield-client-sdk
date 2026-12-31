@@ -1,11 +1,12 @@
 import { Eye, FlaskConical, Play, Square } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { PROMPT_SURFACES, surfaceById } from '@tokenshield/client';
+import { canUseSurface, notAvailableFor, PROMPT_SURFACES, surfaceById } from '@tokenshield/client';
 import type { AuthScheme, PromptResult } from '@tokenshield/client';
 
 import { api, asError, runPrompts } from '../api';
 import type { PromptCatalogue, PromptDryRun } from '../api';
+import { useActiveGateway, useModelHint } from '../labContext';
 import { cn } from '../lib/utils';
 import { PageGuide } from '../components/PageGuide';
 import { ModelListNote } from '../components/ModelListNote';
@@ -34,7 +35,7 @@ import type { ModelCatalogue } from '../hooks/useModelCatalogue';
 interface PromptLabProps {
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  scheme: AuthScheme | undefined;
   onRecorded: () => void;
   catalogue: ModelCatalogue;
 }
@@ -86,7 +87,10 @@ export function PromptLab(props: PromptLabProps) {
   // Whatever surfaces the engine says prompt testing covers. Older engines
   // that do not say fall back to the client's own list.
   const available: readonly string[] = catalogue?.surfaces ?? PROMPT_SURFACES;
-  const chosenSurfaces = surfaces.filter((s) => available.includes(s));
+  // An API the selected gateway does not have is switched off and not sent.
+  const gateway = useActiveGateway();
+  const modelHint = useModelHint();
+  const chosenSurfaces = surfaces.filter((s) => available.includes(s) && canUseSurface(gateway, s));
 
   const models = props.catalogue.models;
   useEffect(() => {
@@ -213,7 +217,7 @@ export function PromptLab(props: PromptLabProps) {
         }
       >
         <div className="grid gap-4 md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
-          <Field label="Model">
+          <Field label="Model" hint={modelHint}>
             <Select
               value={model === '' ? undefined : model}
               onValueChange={setModel}
@@ -240,20 +244,28 @@ export function PromptLab(props: PromptLabProps) {
 
           <Field label="APIs">
             <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
-              {available.map((s) => (
-                <label
-                  key={s}
-                  htmlFor={`surface-${s}`}
-                  className="flex items-center gap-2 text-xs text-muted-foreground"
-                >
-                  <Checkbox
-                    id={`surface-${s}`}
-                    checked={surfaces.includes(s)}
-                    onCheckedChange={() => toggleSurface(s)}
-                  />
-                  <code className="mono text-foreground">{surfaceText(s)}</code>
-                </label>
-              ))}
+              {available.map((s) => {
+                const usable = canUseSurface(gateway, s);
+                return (
+                  <label
+                    key={s}
+                    htmlFor={`surface-${s}`}
+                    className="flex items-center gap-2 text-xs text-muted-foreground"
+                    title={usable ? undefined : notAvailableFor(gateway)}
+                  >
+                    <Checkbox
+                      id={`surface-${s}`}
+                      checked={usable && surfaces.includes(s)}
+                      disabled={!usable}
+                      onCheckedChange={() => toggleSurface(s)}
+                    />
+                    <code className={cn('mono', usable ? 'text-foreground' : 'opacity-50')}>
+                      {surfaceText(s)}
+                    </code>
+                    {!usable && <span>{notAvailableFor(gateway)}</span>}
+                  </label>
+                );
+              })}
             </div>
           </Field>
         </div>

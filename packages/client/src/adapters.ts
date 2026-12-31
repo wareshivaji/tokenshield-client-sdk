@@ -162,6 +162,18 @@ export interface AdapterInit {
   timeoutMs?: number;
   /** Left at 0 by default so one call is one attempt unless retries are the subject. */
   maxRetries?: number;
+  /**
+   * The exact baseURL to give the SDK client, already right for the gateway
+   * kind (`https://gw/v1`, `https://gw/anthropic`, TrueFoundry with no `/v1`).
+   * Absent on older jobs: then `baseUrl` is used as before.
+   */
+  sdkBaseUrl?: string;
+  /**
+   * Default headers for the SDK client: a gateway's own key header (Portkey,
+   * Bifrost) and the profile's extra headers. Absent for TokenShield, which
+   * leaves the client exactly as before.
+   */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -378,6 +390,17 @@ async function callAnthropic(
   }
 }
 
+/**
+ * The baseURL an SDK client is built with: `sdkBaseUrl` verbatim when the job
+ * sends one, otherwise today's rule — the OpenAI SDK appends paths to a base
+ * that already ends `/v1`, the Anthropic SDK adds `/v1` itself.
+ */
+export function sdkBaseUrlFor(mode: NodeSdkMode, baseUrl: string, sdkBaseUrl?: string): string {
+  if (sdkBaseUrl !== undefined && sdkBaseUrl.trim() !== '') return sdkBaseUrl;
+  const origin = baseUrl.replace(/\/+$/, '');
+  return mode === 'openai-sdk' ? `${origin}/v1` : origin;
+}
+
 export async function runWithSdk(
   mode: NodeSdkMode,
   surfaceId: string,
@@ -390,6 +413,7 @@ export async function runWithSdk(
   const fetchImpl = recordingFetch(surfaceId, mode, attempts, sdkHeaders, timeoutMs);
   const maxRetries = init.maxRetries ?? 0;
   const apiKey = init.secret ?? 'missing-key';
+  const defaultHeaders = init.headers !== undefined ? { defaultHeaders: init.headers } : {};
 
   try {
     const result =
@@ -397,9 +421,9 @@ export async function runWithSdk(
         ? await callOpenAI(
             new OpenAI({
               apiKey,
-              // The OpenAI SDK appends paths to a baseURL that already ends /v1.
-              baseURL: `${init.baseUrl.replace(/\/+$/, '')}/v1`,
+              baseURL: sdkBaseUrlFor(mode, init.baseUrl, init.sdkBaseUrl),
               maxRetries,
+              ...defaultHeaders,
               fetch: fetchImpl as unknown as OpenAIFetch,
             }),
             surfaceId,
@@ -408,9 +432,9 @@ export async function runWithSdk(
         : await callAnthropic(
             new Anthropic({
               apiKey,
-              // The Anthropic SDK adds /v1 itself.
-              baseURL: init.baseUrl.replace(/\/+$/, ''),
+              baseURL: sdkBaseUrlFor(mode, init.baseUrl, init.sdkBaseUrl),
               maxRetries,
+              ...defaultHeaders,
               fetch: fetchImpl as unknown as AnthropicFetch,
             }),
             surfaceId,

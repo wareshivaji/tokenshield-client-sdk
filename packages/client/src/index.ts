@@ -73,6 +73,7 @@ export type { LifecycleReport } from './stream.js';
 export type { StreamAnalysis, StreamAnomaly } from './stream.js';
 export {
   runWithSdk,
+  sdkBaseUrlFor,
 } from './adapters.js';
 export type {
   AdapterInit,
@@ -181,3 +182,43 @@ export type {
 } from './scenarios.js';
 export type { Gate } from './governance.js';
 export type { McpEntitlement } from './mcp.js';
+export { CONVERSATION_SURFACES, supportsConversation, withConversation } from './conversation.js';
+export type { ConversationTurn } from './conversation.js';
+export {
+  buildCompareTargets,
+  canUse,
+  canUseSurface,
+  compareRowIssue,
+  gatewayInfo,
+  isBlockedBadly,
+  keyHeaderLabel,
+  MAX_COMPARE_ROWS,
+  medianOf,
+  modelHintFor,
+  notAvailableFor,
+  profileKindId,
+  readGatewayKinds,
+  readHeaderObject,
+  resultsForColumn,
+  SEND_CLIENTS,
+  sendClientLabel,
+  sendClientsFor,
+  sendClientVersion,
+  sentWithText,
+  summariseGatewayColumn,
+  TOKENSHIELD_KIND,
+  wireScheme,
+} from './gateways.js';
+export type {
+  CompareColumn,
+  CompareRow,
+  CompareTarget,
+  GatewayCapabilities,
+  GatewayCapability,
+  GatewayColumnSummary,
+  GatewayExtraHeader,
+  GatewayInfo,
+  GatewayKind,
+  SendClient,
+  SendClientId,
+} from './gateways.js';

@@ -47,8 +47,19 @@
  *       "secret":     "<the api key>" | null,
  *       "body":       { ... the request, verbatim and unvalidated ... },
  *       "maxRetries": 0,
- *       "timeoutMs":  60000
+ *       "timeoutMs":  60000,
+ *       "sdkBaseUrl": "https://gateway.cloudgov.ai/v1",                          // optional
+ *       "headers":    { "x-portkey-api-key": "...", "x-litellm-tags": "poc" }   // optional
  *     }
+ *
+ * `sdkBaseUrl` and `headers` are optional, and a job without them runs exactly
+ * as before. `sdkBaseUrl` is the exact baseURL for the SDK client, already right
+ * for the gateway kind (TrueFoundry's OpenAI paths have no `/v1`); without it
+ * the OpenAI SDK gets `baseUrl + "/v1"` and the Anthropic SDK `baseUrl`.
+ * `headers` become the SDK client's default headers: a gateway's own key header
+ * (Portkey, Bifrost) and the profile's extra headers (docs/GATEWAYS.md Part 2).
+ * Their values can hold a key, so the attempts that go back carry them masked
+ * like every other credential header.
  *
  * Out, on stdout, one JSON object: a `ProbeOutcome`, or `{"probeError": "..."}`
  * if the job itself could not be run.
@@ -64,7 +75,7 @@
  * is never reported as a broken lab.
  */
 
-import { runWithSdk } from '@tokenshield/client';
+import { readHeaderObject, runWithSdk } from '@tokenshield/client';
 import type { NodeSdkMode, ProbeOutcome } from '@tokenshield/client';
 
 /** The modes this probe can run. `raw` is the engine's own client, not ours. */
@@ -78,6 +89,8 @@ interface Job {
   body: unknown;
   maxRetries?: number;
   timeoutMs?: number;
+  sdkBaseUrl?: string;
+  headers?: Record<string, string>;
 }
 
 function readStdin(): Promise<string> {
@@ -127,6 +140,15 @@ function readJob(raw: string): { job: Job } | { error: string } {
   if (typeof j['baseUrl'] !== 'string' || j['baseUrl'] === '') {
     return { error: 'baseUrl is required' };
   }
+  if (
+    j['sdkBaseUrl'] !== undefined &&
+    j['sdkBaseUrl'] !== null &&
+    typeof j['sdkBaseUrl'] !== 'string'
+  ) {
+    return { error: 'sdkBaseUrl must be a string' };
+  }
+  const headers = readHeaderObject(j['headers']);
+  if ('error' in headers) return { error: headers.error };
 
   return {
     job: {
@@ -137,6 +159,10 @@ function readJob(raw: string): { job: Job } | { error: string } {
       body: j['body'],
       ...(typeof j['maxRetries'] === 'number' ? { maxRetries: j['maxRetries'] } : {}),
       ...(typeof j['timeoutMs'] === 'number' ? { timeoutMs: j['timeoutMs'] } : {}),
+      ...(typeof j['sdkBaseUrl'] === 'string' && j['sdkBaseUrl'] !== ''
+        ? { sdkBaseUrl: j['sdkBaseUrl'] }
+        : {}),
+      ...(headers.headers !== undefined ? { headers: headers.headers } : {}),
     },
   };
 }
@@ -154,6 +180,8 @@ async function main(): Promise<number> {
     secret: job.secret,
     ...(job.maxRetries !== undefined ? { maxRetries: job.maxRetries } : {}),
     ...(job.timeoutMs !== undefined ? { timeoutMs: job.timeoutMs } : {}),
+    ...(job.sdkBaseUrl !== undefined ? { sdkBaseUrl: job.sdkBaseUrl } : {}),
+    ...(job.headers !== undefined ? { headers: job.headers } : {}),
   });
 
   process.stdout.write(JSON.stringify(outcome) + '\n');

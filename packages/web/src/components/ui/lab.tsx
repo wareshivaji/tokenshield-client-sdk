@@ -15,7 +15,7 @@ import {
 import { Fragment, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 
-import { ApiError, WIF_TOKEN_UNAVAILABLE } from '@/api';
+import { ApiError, NOT_AVAILABLE_FOR_GATEWAY, WIF_TOKEN_UNAVAILABLE } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -98,10 +98,19 @@ const CHECK_ICON: Record<CheckStatus, typeof Check> = {
  * pills are read in dense rows where colour alone is not enough - and colour
  * alone is not an accessible distinction in any case.
  */
-export function StatusPill({ status, label }: { status: CheckStatus; label?: string }) {
+export function StatusPill({
+  status,
+  label,
+  className,
+}: {
+  status: CheckStatus;
+  label?: string;
+  /** For a dense grid that needs a smaller pill. */
+  className?: string;
+}) {
   const Icon = CHECK_ICON[status];
   return (
-    <Badge variant={status} className="font-normal">
+    <Badge variant={status} className={cn('font-normal', className)}>
       <Icon aria-hidden />
       {label ?? status}
     </Badge>
@@ -563,6 +572,10 @@ export function Notice({
  * not build a workload identity token. That is a setup problem on the machine
  * running the engine, not a gateway result, and nothing was sent - so it gets
  * its own title and says so, instead of reading like a gateway failure.
+ *
+ * The other: `not_available_for_gateway`, when the selected gateway does not
+ * have what was asked (an API, workload identity, MCP). That is not a failure
+ * either: nothing was sent, and the engine's sentence names the gateway.
  */
 export function ErrorNotice({
   error,
@@ -588,6 +601,21 @@ export function ErrorNotice({
         <p className="text-muted-foreground">
           The engine builds this token from the cloud credentials on the machine it runs on. Nothing
           was sent to the gateway, so no exchange was recorded.
+        </p>
+      </Notice>
+    );
+  }
+  if (error instanceof ApiError && error.code === NOT_AVAILABLE_FOR_GATEWAY) {
+    return (
+      <Notice
+        tone="info"
+        title="Not available for this gateway"
+        compact={compact}
+        className={className}
+      >
+        <p>{error.message}</p>
+        <p className="text-muted-foreground">
+          Nothing was sent to the gateway. Pick another API or another gateway.
         </p>
       </Notice>
     );

@@ -1,10 +1,11 @@
-import { SSEParser } from '@tokenshield/client';
+import { readGatewayKinds, SSEParser } from '@tokenshield/client';
 import type {
   AuthScheme,
   PromptResult,
   PromptSurfaceId,
   Exchange,
   ExchangeSummary,
+  GatewayKind,
   KeyKind,
   LabKeyRef,
   LabProfile,
@@ -15,10 +16,12 @@ import type {
   SdkMode,
   SdkOutcome,
   McpServer,
+  GatewayColumnSummary,
   McpTool,
   ScenarioProbe,
   ScenarioReport,
   ScenarioResult,
+  SendClientId,
   StreamChunk,
   ToolTurn,
   Verdict,
@@ -27,7 +30,11 @@ import type {
 export interface TargetRef {
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  /**
+   * How the credential is sent. Undefined for a gateway other than TokenShield:
+   * left out of the request, so the engine uses that gateway's own key header.
+   */
+  scheme: AuthScheme | undefined;
 }
 
 /*
@@ -56,8 +63,16 @@ export interface WifInfo {
 /** A credential the engine holds: an API, management or admin key, or a WIF identity. */
 export type LabKey = Omit<LabKeyRef, 'kind'> & { kind: KeyKind | 'wif'; wif?: WifInfo };
 
-/** `usageLookup` says whether the engine can read this gateway's usage records. */
-export type LabTargetProfile = LabProfile & { usageLookup?: boolean };
+/**
+ * `usageLookup` says whether the engine can read this gateway's usage records.
+ * `kind` is the gateway kind (absent = `tokenshield`); `headerNames` are the
+ * extra headers set on it, by name only — their values are never sent back.
+ */
+export type LabTargetProfile = LabProfile & {
+  usageLookup?: boolean;
+  kind?: string;
+  headerNames?: string[];
+};
 
 /** How an exchange was signed in. Absent on engines older than WIF support. */
 export interface CredentialInfo {
@@ -65,7 +80,22 @@ export interface CredentialInfo {
   provider?: WifProvider;
 }
 
-export type LabExchange = Exchange & { credential?: CredentialInfo };
+/** A response header or body fact worth showing for a gateway other than TokenShield. */
+export interface GatewayFact {
+  name: string;
+  value: string;
+}
+
+/**
+ * `gatewayFacts`: what the gateway's own headers said (and OpenRouter's cost).
+ * `client` / `clientVersion`: set when the Playground sent it through an SDK.
+ */
+export type LabExchange = Exchange & {
+  credential?: CredentialInfo;
+  gatewayFacts?: GatewayFact[];
+  client?: SendClientId;
+  clientVersion?: string | null;
+};
 
 /** A log row. `credentialKind` is null when no credential was presented. */
 export type LabExchangeSummary = ExchangeSummary & {
@@ -155,12 +185,16 @@ export interface UsageLookupResult {
 /** The engine could not build a workload identity token for the selected alias. */
 export const WIF_TOKEN_UNAVAILABLE = 'wif_token_unavailable';
 
+/** The selected gateway does not have what was asked for. Nothing was sent. */
+export const NOT_AVAILABLE_FOR_GATEWAY = 'not_available_for_gateway';
+
 /**
  * An error the engine answered with, as opposed to a network failure.
  *
  * Most engine errors are `{"error": "<sentence>"}`. Newer ones are
  * `{"error": "<code>", "message": "<sentence>"}`, so when both are present the
- * sentence is what a person reads and the code is what the UI branches on.
+ * sentence is what a person reads and the code is what the UI branches on. A
+ * `code` field, when sent, is the code whatever `error` holds.
  */
 export class ApiError extends Error {
   readonly status: number;
@@ -179,13 +213,15 @@ function errorFromBody(parsed: unknown, status: number, fallback: string): ApiEr
     error?: unknown;
     message?: unknown;
     detail?: unknown;
+    code?: unknown;
   };
+  const explicit = typeof body.code === 'string' ? body.code : undefined;
   const code = typeof body.error === 'string' ? body.error : undefined;
   const sentence = typeof body.message === 'string' ? body.message : undefined;
-  if (sentence !== undefined) return new ApiError(sentence, status, code);
-  if (code !== undefined) return new ApiError(code, status);
-  if (typeof body.detail === 'string') return new ApiError(body.detail, status);
-  return new ApiError(fallback, status);
+  if (sentence !== undefined) return new ApiError(sentence, status, explicit ?? code);
+  if (code !== undefined) return new ApiError(code, status, explicit);
+  if (typeof body.detail === 'string') return new ApiError(body.detail, status, explicit);
+  return new ApiError(fallback, status, explicit);
 }
 
 async function readApiError(res: Response): Promise<ApiError> {
@@ -271,6 +307,16 @@ export interface McpBrowseResult {
   };
 }
 
+/** What `POST /api/scenarios/export` with `{"format": "poc"}` answers. */
+export type PocExportResult = Record<string, unknown> & {
+  jsonPath?: string;
+  mdPath?: string;
+  csvPath?: string;
+  summary?: Array<
+    GatewayColumnSummary & { label: string; kind: string; kindLabel: string; model: string }
+  >;
+};
+
 export interface RunsResponse {
   total: number;
   capacity: number;
@@ -355,7 +401,11 @@ async function streamSurface(
 async function runScenarios(
   body: {
     suiteId: string;
-    targets: Array<TargetRef & { label: string }>;
+    /**
+     * A target's own `model` is for Compare gateways: when every target has
+     * one, the engine runs each target on its model and ignores `models`.
+     */
+    targets: Array<TargetRef & { label: string; model?: string }>;
     model: string;
     /** Set only when the suite runs on more than one model. */
     models?: string[];
@@ -518,7 +568,20 @@ export const api = {
 
   config: () => json<LabConfigResponse>('/api/config'),
 
-  addProfile: (body: { label: string; baseUrl: string }) =>
+  /** The gateway kinds the engine knows (docs/GATEWAYS.md Part 2). Read once. */
+  gatewayKinds: async (): Promise<GatewayKind[]> =>
+    readGatewayKinds(await json<unknown>('/api/gateway-kinds')),
+
+  /**
+   * `kind` must be a known kind id (absent = tokenshield). `headers` are the
+   * kind's optional, non-secret headers — keys go in credentials, never here.
+   */
+  addProfile: (body: {
+    label: string;
+    baseUrl: string;
+    kind?: string;
+    headers?: Record<string, string>;
+  }) =>
     json<LabTargetProfile>('/api/targets/profiles', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -567,9 +630,20 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  /** The one call that spends money. Body is forwarded verbatim. */
-  callSurface: (body: TargetRef & { surfaceId: string; body: unknown }) =>
-    json<LabExchange>('/api/exchange', { method: 'POST', body: JSON.stringify(body) }),
+  /**
+   * The one call that spends money. Body is forwarded verbatim. `sessionId` (a
+   * Playground conversation) goes to the gateway as X-Session-Id, or the
+   * gateway kind's own session header. `client` sends it through one SDK
+   * instead of raw HTTP; left out, it is raw, exactly as before.
+   */
+  callSurface: (
+    body: TargetRef & {
+      surfaceId: string;
+      body: unknown;
+      sessionId?: string;
+      client?: Exclude<SendClientId, 'raw'>;
+    },
+  ) => json<LabExchange>('/api/exchange', { method: 'POST', body: JSON.stringify(body) }),
 
   streamSurface,
 
@@ -635,6 +709,17 @@ export const api = {
   /** Writes the last report to out/ as JSON and Markdown. The only disk write. */
   exportReport: () =>
     json<{ jsonPath: string; mdPath: string }>('/api/scenarios/export', { method: 'POST' }),
+
+  /**
+   * Writes a POC report for the last run (a Compare gateways run) to out/: JSON,
+   * Markdown and CSV. The engine builds the per-gateway summary from its own
+   * last report; the page shows every `...Path` field it gets back.
+   */
+  exportPoc: () =>
+    json<PocExportResult>('/api/scenarios/export', {
+      method: 'POST',
+      body: JSON.stringify({ format: 'poc' }),
+    }),
 
   runs: (limit = 50) => json<RunsResponse>(`/api/runs?limit=${limit}`),
 

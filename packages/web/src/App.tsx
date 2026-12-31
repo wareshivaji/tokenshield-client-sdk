@@ -11,15 +11,18 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 
-import type { AuthScheme } from '@tokenshield/client';
+import { canUse, gatewayInfo, notAvailableFor, wireScheme } from '@tokenshield/client';
+import type { AuthScheme, GatewayKind } from '@tokenshield/client';
 
 import { api, asError, isCallKey } from './api';
 import type { LabConfigResponse, LabExchangeSummary, PreflightResponse } from './api';
 import { ExchangeLog } from './components/ExchangeLog';
 import { TargetBar } from './components/TargetBar';
 import { Button, Notice, Spinner } from './components/ui';
-import { LabConfigContext } from './labContext';
+import { GatewayContext, LabConfigContext } from './labContext';
+import type { GatewayContextValue } from './labContext';
 import { cn } from './lib/utils';
 import { useModelCatalogue } from './hooks/useModelCatalogue';
 import { Connect } from './pages/Connect';
@@ -124,6 +127,23 @@ function pageFromHash(): string {
   return PAGES.some((p) => p.id === id) ? id : 'connect';
 }
 
+/** The lab configuration and the gateway kinds, for components deep in the tree. */
+function LabProviders({
+  config,
+  gateway,
+  children,
+}: {
+  config: LabConfigResponse;
+  gateway: GatewayContextValue;
+  children: ReactNode;
+}) {
+  return (
+    <LabConfigContext.Provider value={config}>
+      <GatewayContext.Provider value={gateway}>{children}</GatewayContext.Provider>
+    </LabConfigContext.Provider>
+  );
+}
+
 export function App() {
   const [config, setConfig] = useState<LabConfigResponse | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -142,6 +162,37 @@ export function App() {
   const [runsTotal, setRunsTotal] = useState(0);
   const [runsCapacity, setRunsCapacity] = useState(0);
 
+  // Gateway kinds, read once. An engine without them leaves this empty, and
+  // every profile then behaves as TokenShield, exactly as before.
+  const [kinds, setKinds] = useState<GatewayKind[]>([]);
+  useEffect(() => {
+    let live = true;
+    api
+      .gatewayKinds()
+      .then((k) => {
+        if (live) setKinds(k);
+      })
+      .catch(() => {
+        /* an older engine: no kinds, everything is TokenShield */
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const gateway = useMemo(
+    () =>
+      gatewayInfo(
+        config?.profiles.find((p) => p.id === profileId),
+        kinds,
+      ),
+    [config, profileId, kinds],
+  );
+  // TokenShield sends the Bearer / x-api-key switch as today; any other kind
+  // sends no scheme, so the engine uses that gateway's own key header.
+  const sendScheme = wireScheme(gateway, scheme);
+  const gatewayValue = useMemo(() => ({ kinds, activeProfileId: profileId }), [kinds, profileId]);
+
   // The sidebar links only change the hash; this is what changes the page, so
   // the browser's back button works the same way.
   useEffect(() => {
@@ -150,7 +201,10 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const target = useMemo(() => ({ profileId, keyAlias, scheme }), [profileId, keyAlias, scheme]);
+  const target = useMemo(
+    () => ({ profileId, keyAlias, scheme: sendScheme }),
+    [profileId, keyAlias, sendScheme],
+  );
   const catalogue = useModelCatalogue(target);
 
   useEffect(() => {
@@ -212,14 +266,14 @@ export function App() {
     setRunning(true);
     setError(null);
     api
-      .preflight({ profileId, keyAlias, scheme })
+      .preflight({ profileId, keyAlias, scheme: sendScheme })
       .then((res) => setResult(res))
       .catch((err: unknown) => setError(asError(err)))
       .finally(() => {
         setRunning(false);
         refreshRuns();
       });
-  }, [profileId, keyAlias, scheme, refreshRuns]);
+  }, [profileId, keyAlias, sendScheme, refreshRuns]);
 
   if (bootError !== null) {
     return (
@@ -252,11 +306,14 @@ export function App() {
   }
 
   const hasCallKey = config.keys.some(isCallKey);
-  const pageProps = { profileId, keyAlias, scheme, onRecorded: refreshRuns };
+  const pageProps = { profileId, keyAlias, scheme: sendScheme, onRecorded: refreshRuns };
+  // A workload identity still selected after switching to another kind of gateway.
+  const wifOnOtherGateway =
+    !canUse(gateway, 'wif') && config.keys.some((k) => k.alias === keyAlias && k.kind === 'wif');
   const current = PAGES.find((p) => p.id === page) ?? PAGES[0]!;
 
   return (
-    <LabConfigContext.Provider value={config}>
+    <LabProviders config={config} gateway={gatewayValue}>
       <div className="flex h-full">
         <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
           <div className="flex items-center gap-3 border-b border-border px-4 py-5">
@@ -333,6 +390,7 @@ export function App() {
             profileId={profileId}
             keyAlias={keyAlias}
             scheme={scheme}
+            gateway={gateway}
             onProfile={setProfileId}
             onKey={setKeyAlias}
             onScheme={setScheme}
@@ -365,6 +423,14 @@ export function App() {
                   </p>
                 </Notice>
               )}
+              {wifOnOtherGateway && (
+                <Notice tone="info" title={`Workload identity: ${notAvailableFor(gateway)}`}>
+                  <p>
+                    Only TokenShield signs in with a workload identity. Pick an API key in the bar
+                    above.
+                  </p>
+                </Notice>
+              )}
 
               {page === 'playground' ? (
                 <Playground {...pageProps} catalogue={catalogue} />
@@ -375,7 +441,12 @@ export function App() {
               ) : page === 'prompts' ? (
                 <PromptLab {...pageProps} catalogue={catalogue} />
               ) : page === 'scenarios' ? (
-                <Scenarios {...pageProps} config={config} catalogue={catalogue} />
+                <Scenarios
+                  {...pageProps}
+                  toggleScheme={scheme}
+                  config={config}
+                  catalogue={catalogue}
+                />
               ) : page === 'tools' ? (
                 <ToolsMcp {...pageProps} catalogue={catalogue} />
               ) : page === 'governance' ? (
@@ -437,6 +508,6 @@ export function App() {
           )}
         </div>
       </div>
-    </LabConfigContext.Provider>
+    </LabProviders>
   );
 }

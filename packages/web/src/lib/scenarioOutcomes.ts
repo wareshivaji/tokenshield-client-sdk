@@ -1,3 +1,4 @@
+import { isBlockedBadly } from '@tokenshield/client';
 import type {
   MarkerKind,
   ScenarioOutcome,
@@ -41,10 +42,11 @@ const OUTCOME_LABEL: Record<ScenarioOutcome, string> = {
 /**
  * A probe that failed although a guardrail did block it: part of the value was
  * streamed first, or the error came back in the wrong format. Not a clean
- * catch, and calling it a leak would be wrong.
+ * catch, and calling it a leak would be wrong. One rule, in the client package,
+ * so the grid and the exported POC report count the same rows.
  */
 export function blockedBadly(row: ScenarioResult): boolean {
-  return row.probe !== undefined && row.outcome === 'fail' && row.verdict === 'guardrail';
+  return isBlockedBadly(row);
 }
 
 export function outcomeLabel(row: ScenarioResult): string {

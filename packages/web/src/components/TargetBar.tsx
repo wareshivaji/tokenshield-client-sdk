@@ -1,10 +1,12 @@
 import { ChevronDownIcon, KeyRound, Server } from 'lucide-react';
 
-import type { AuthScheme } from '@tokenshield/client';
+import { canUse, keyHeaderLabel, notAvailableFor } from '@tokenshield/client';
+import type { AuthScheme, GatewayInfo } from '@tokenshield/client';
 
 import { wifProviderLabel } from '../api';
 import type { LabKey, LabTargetProfile } from '../api';
 import { cn } from '../lib/utils';
+import { GatewayKindBadge } from './GatewayKindBadge';
 
 import {
   Button,
@@ -39,6 +41,11 @@ const NO_KEY = '__none__';
  * identities sign with a token the engine builds (AWS, GCP, Azure) or one that
  * was pasted. Both are picked the same way and sent the same way, so they share
  * one control, grouped so the difference is visible.
+ *
+ * A gateway other than TokenShield shows its kind beside its name, and the key
+ * header it takes in place of the Bearer / x-api-key switch: that kind's key
+ * header is fixed (x-portkey-api-key, x-bf-vk, ...). Workload identities stay
+ * listed but cannot be picked for it.
  */
 export function TargetBar({
   profiles,
@@ -46,6 +53,7 @@ export function TargetBar({
   profileId,
   keyAlias,
   scheme,
+  gateway,
   onProfile,
   onKey,
   onScheme,
@@ -58,6 +66,8 @@ export function TargetBar({
   profileId: string;
   keyAlias: string | null;
   scheme: AuthScheme;
+  /** The selected gateway's kind. */
+  gateway: GatewayInfo;
   onProfile: (id: string) => void;
   onKey: (alias: string | null) => void;
   onScheme: (scheme: AuthScheme) => void;
@@ -70,6 +80,11 @@ export function TargetBar({
   const wifKeys = keys.filter((k) => k.kind === 'wif');
   const key = [...apiKeys, ...wifKeys].find((k) => k.alias === keyAlias);
   const isSession = profile?.source === 'session' || key?.source === 'session';
+  const wifAllowed = canUse(gateway, 'wif');
+  const messagesKey = gateway.kind?.messagesKeyHeader ?? null;
+  const keyTitle =
+    `How ${gateway.label} takes the key.` +
+    (messagesKey !== null ? ` Anthropic Messages calls use ${keyHeaderLabel(messagesKey)}.` : '');
 
   return (
     <header className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
@@ -95,6 +110,7 @@ export function TargetBar({
         >
           {profile?.baseUrl ?? '—'}
         </span>
+        <GatewayKindBadge kindId={gateway.kindId} label={gateway.kind?.label} />
       </div>
 
       <Separator orientation="vertical" className="h-5" />
@@ -127,9 +143,10 @@ export function TargetBar({
                 <SelectGroup>
                   <SelectLabel>Workload identity</SelectLabel>
                   {wifKeys.map((k) => (
-                    <SelectItem key={k.alias} value={k.alias}>
+                    <SelectItem key={k.alias} value={k.alias} disabled={!wifAllowed}>
                       {k.alias} · {wifProviderLabel(k.wif?.provider)}
                       {k.source === 'session' ? ' (session)' : ''}
+                      {!wifAllowed && ` — ${notAvailableFor(gateway)}`}
                     </SelectItem>
                   ))}
                 </SelectGroup>
@@ -158,17 +175,27 @@ export function TargetBar({
 
       <Separator orientation="vertical" className="h-5" />
 
-      {/* Two options, so a toggle rather than a select — one click, not two. */}
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => onScheme(scheme === 'bearer' ? 'x-api-key' : 'bearer')}
-        title="How the credential is sent. Click to switch — the gateway accepts both, for keys and identity tokens alike."
-        aria-label={`Credential header: ${scheme === 'bearer' ? 'Authorization Bearer' : 'x-api-key'}. Click to switch.`}
-        className="mono h-8 px-2.5 text-2xs font-normal"
-      >
-        {scheme === 'bearer' ? 'Authorization: Bearer' : 'x-api-key'}
-      </Button>
+      {/* Two options, so a toggle rather than a select — one click, not two.
+          Another kind of gateway has one fixed key header, shown, not switched. */}
+      {!gateway.isTokenShield ? (
+        <span
+          className="mono inline-flex h-8 items-center rounded-md border border-border px-2.5 text-2xs text-muted-foreground"
+          title={keyTitle}
+        >
+          {keyHeaderLabel(gateway.kind?.keyHeader)}
+        </span>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onScheme(scheme === 'bearer' ? 'x-api-key' : 'bearer')}
+          title="How the credential is sent. Click to switch — the gateway accepts both, for keys and identity tokens alike."
+          aria-label={`Credential header: ${scheme === 'bearer' ? 'Authorization Bearer' : 'x-api-key'}. Click to switch.`}
+          className="mono h-8 px-2.5 text-2xs font-normal"
+        >
+          {scheme === 'bearer' ? 'Authorization: Bearer' : 'x-api-key'}
+        </Button>
+      )}
 
       {isSession && (
         <Chip

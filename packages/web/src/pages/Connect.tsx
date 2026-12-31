@@ -58,7 +58,7 @@ export function Connect(props: ConnectProps) {
       <PageGuide
         purpose="Check that your gateway and credential work before you test anything else. Everything on this page is free."
         steps={[
-          'Pick a gateway and a credential. Use Add gateway to enter a new address.',
+          'Pick a gateway and a credential. Use Add gateway to enter a new address, and pick its type if it is not TokenShield (LiteLLM, OpenRouter, Portkey and others).',
           'Press Run preflight.',
           'Read the checks from top to bottom. If one fails, fix that first, because later checks can fail or be skipped because of it.',
           'Look through the models and MCP tools listed for this credential, and check they are the ones you expect.',

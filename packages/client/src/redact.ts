@@ -20,6 +20,13 @@ const SECRET_HEADERS = new Set([
   'proxy-authorization',
   'cookie',
   'set-cookie',
+  // Other gateways' own key headers (docs/GATEWAYS.md): Portkey, its legacy
+  // virtual key, its config (which can carry provider keys), and Bifrost's
+  // virtual key. `engine/redact.py` lists the same.
+  'x-portkey-api-key',
+  'x-portkey-virtual-key',
+  'x-portkey-config',
+  'x-bf-vk',
 ]);
 
 /** Any header starting with this prefix carries a per-server MCP credential. */

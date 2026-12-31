@@ -206,7 +206,7 @@ function notInstalled(mode: SdkMode, installed: Versions | null): boolean {
 interface SdkCompareProps {
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  scheme: AuthScheme | undefined;
   onRecorded: () => void;
   catalogue: ModelCatalogue;
 }

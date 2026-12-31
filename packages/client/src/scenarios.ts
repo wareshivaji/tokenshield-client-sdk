@@ -695,7 +695,7 @@ export interface ScenarioResult {
   outcome: ScenarioOutcome;
   /** Every expectation that was not met, in words. */
   failures: string[];
-  exchangeId: string;
+  exchangeId: string | null;
   status: number | null;
   verdict: VerdictKind;
   envelope: ErrorEnvelope;
@@ -706,6 +706,13 @@ export interface ScenarioResult {
   model?: string;
   /** Present on a probe scenario: where the marker was. */
   probe?: ScenarioProbe;
+  /** The gateway kind of the target (absent on older engines = tokenshield). */
+  gatewayKind?: string;
+  /**
+   * The gateway lacks this API, so nothing was sent: `exchangeId` is null,
+   * `totalMs` is 0 and the row counts as not tested.
+   */
+  notAvailable?: boolean;
 }
 
 /** What one run knows that a scenario does not. */

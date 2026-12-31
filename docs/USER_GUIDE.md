@@ -333,6 +333,58 @@ will find.
 
 ---
 
+## 8 · Test other gateways
+
+**What it is for.** Running the same tests on TokenShield and on other AI gateways — LiteLLM,
+OpenRouter, TrueFoundry, Bifrost, Portkey, or any gateway that speaks the OpenAI format — so a
+company can compare them side by side in a proof of concept. How each gateway works, and how to
+set each one up so the comparison is fair, is in [GATEWAYS.md](GATEWAYS.md).
+
+**Add a gateway.** On **Connect**, press **Add gateway** and pick its **Gateway type**. The form
+fills in the usual address, says how that gateway names models and what to switch on for a fair
+test, links to its docs, and offers any optional headers it takes. Put the key in a credential
+(**Add credential › API key**), never in a header. To keep a gateway across restarts, add a line
+to `.env.local` instead: `TSLAB_PROFILE_<ID>=Label|https://host|litellm` (the type is optional
+and means TokenShield when left out) and, for headers, `TSLAB_HEADERS_<ID>=Name: value; Name2: value`.
+
+**What changes when another gateway is selected.**
+
+- The target strip shows its type next to its name, and the key header it uses (for example
+  `x-portkey-api-key`) instead of the Bearer / x-api-key switch.
+- The pages say **Not available for <gateway>** where it has nothing to test: workload identity
+  credentials, the **Usage record** tab, the **MCP servers** tab, and any API it does not have
+  (those tabs are greyed out).
+- Model pickers show how that gateway names models, for example `org/model` on OpenRouter.
+- In the exchange log, **Overview › Gateway facts** lists what the gateway's own headers said about
+  the call: its call id, cost, which guardrails ran.
+
+Nothing changes for a TokenShield gateway.
+
+**Try this.**
+
+1. Add a LiteLLM proxy (or any gateway you have), add its key, and press **Run preflight**. It
+   checks the address and the key and lists the models, for free.
+2. On the **Playground**, send a prompt. Then pick **OpenAI SDK (Python)** in the **with** list
+   next to Send and send it again: the result says **Sent with OpenAI SDK (Python) <version>**,
+   and the exchange shows what that SDK actually sent. The list offers the OpenAI SDKs for Chat
+   Completions and Responses, the Anthropic SDKs for Messages, and only the ones installed. It works
+   with **Conversation** on.
+3. On **Scenarios**, choose **Compare gateways**. The first row is the gateway in use; add a row
+   for each other gateway, with its credential and model (up to 6). Pick a suite and press
+   **Run suite**.
+4. Read the grid: one column per gateway, with a summary at the top — caught, leaked, blocked
+   badly, not tested, provider refused, and the median time. Click a cell for the full request
+   and response.
+5. Press **Export POC report**. Markdown, CSV and JSON files land in `out/`, one summary per
+   gateway with its type and model, the suite, the test value and the date.
+
+**What good looks like.** Every gateway has the same guardrails switched on and the same model, the
+safety suites show mostly **caught**, and any **leaked** rows are differences between the gateways,
+not set-up mistakes. A column full of **not tested** usually means the key or the model is wrong
+on that gateway.
+
+---
+
 ## Where to look when something is odd
 
 - **`ECONNREFUSED — nothing is listening at http://localhost:4000`** — the local gateway is not

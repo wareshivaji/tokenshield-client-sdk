@@ -1,9 +1,17 @@
 import { RotateCcw } from 'lucide-react';
+import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 
-import { gapsMovingTo, probesFor, unknownFieldsIn } from '@tokenshield/client';
+import {
+  canUseSurface,
+  gapsMovingTo,
+  notAvailableFor,
+  probesFor,
+  unknownFieldsIn,
+} from '@tokenshield/client';
 import type { SurfaceSpec } from '@tokenshield/client';
 
+import { useActiveGateway, useModelHint } from '../labContext';
 import { cn } from '../lib/utils';
 import { ModelListNote } from './ModelListNote';
 import type { Composer } from '../hooks/useComposer';
@@ -76,6 +84,20 @@ export function RequestComposer({
 }) {
   const probes = showProbes ? probesFor(composer.surface.id) : [];
 
+  // Another kind of gateway may not have every API: those tabs are switched
+  // off, and if the one in use is among them the composer moves to the first
+  // it has. TokenShield has them all, so nothing moves for it.
+  const gateway = useActiveGateway();
+  const modelHint = useModelHint();
+  const { setSurfaceId } = composer;
+  const surfaceOk = canUseSurface(gateway, composer.surface.id);
+  const firstUsable = surfaces.find((s) => canUseSurface(gateway, s.id))?.id;
+  useEffect(() => {
+    if (!surfaceOk && firstUsable !== undefined) setSurfaceId(firstUsable);
+    // setSurfaceId is rebuilt every render; the two values say when to move.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [surfaceOk, firstUsable]);
+
   // Fields in the body that this surface's contract does not list, per LiteLLM
   // v1.100.0 (see fields.ts). Deliberately a NOTE and not an error: sending an
   // out-of-contract field is often the whole point of the test — whether the
@@ -115,22 +137,40 @@ export function RequestComposer({
             what the composer BUILDS rather than revealing a panel. */}
         <Tabs value={composer.surface.id} onValueChange={composer.setSurfaceId}>
           <TabsList aria-label="Surface">
-            {surfaces.map((s) => (
-              <TabsTrigger
-                key={s.id}
-                value={s.id}
-                data-family={s.family}
-                title={`${s.method} ${s.path} — ${s.docs}`}
-                className={cn('text-xs', FAMILY_ACTIVE[s.family])}
-              >
-                {surfaceLabel(s)}
-              </TabsTrigger>
-            ))}
+            {surfaces.map((s) => {
+              const usable = canUseSurface(gateway, s.id);
+              const trigger = (
+                <TabsTrigger
+                  key={s.id}
+                  value={s.id}
+                  data-family={s.family}
+                  disabled={!usable}
+                  title={usable ? `${s.method} ${s.path} — ${s.docs}` : undefined}
+                  className={cn('text-xs', FAMILY_ACTIVE[s.family])}
+                >
+                  {surfaceLabel(s)}
+                </TabsTrigger>
+              );
+              // A disabled tab takes no pointer events, so the reason sits on
+              // a wrapper that does: it shows on hover where the tab is.
+              return usable ? (
+                trigger
+              ) : (
+                <span key={s.id} title={notAvailableFor(gateway)} className="inline-flex">
+                  {trigger}
+                </span>
+              );
+            })}
           </TabsList>
         </Tabs>
+        {surfaces.some((s) => !canUseSurface(gateway, s.id)) && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            The greyed-out APIs are not available for {gateway.label}.
+          </p>
+        )}
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <Field label="Model">
+          <Field label="Model" hint={modelHint}>
             {/* An empty `value` is not a legal Radix item value — it is how the
                 component spells "nothing selected" internally — so the
                 no-models case becomes a placeholder on a disabled trigger

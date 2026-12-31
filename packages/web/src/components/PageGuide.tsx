@@ -6,16 +6,16 @@ import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 
 /**
- * Guides the reader has closed, by purpose. Pages unmount when you leave them,
- * so without this a closed guide would reopen on every visit.
+ * Guides the reader has opened, by purpose. Guides start closed; pages unmount
+ * when you leave them, so without this an opened guide would close on every visit.
  */
-const closedGuides = new Set<string>();
+const openGuides = new Set<string>();
 
 /**
  * What a page is for, and how to use it.
  *
  * `purpose` is the page's one description and always shows, directly under the
- * page title. The steps can be closed once they are known.
+ * page title. The steps start closed and open on click.
  */
 export function PageGuide({
   purpose,
@@ -26,12 +26,12 @@ export function PageGuide({
   steps: string[];
   goodLooksLike?: string;
 }) {
-  const [open, setOpen] = useState(!closedGuides.has(purpose));
+  const [open, setOpen] = useState(openGuides.has(purpose));
   const bodyId = useId();
 
   function toggle(): void {
-    if (open) closedGuides.add(purpose);
-    else closedGuides.delete(purpose);
+    if (open) openGuides.delete(purpose);
+    else openGuides.add(purpose);
     setOpen(!open);
   }
 

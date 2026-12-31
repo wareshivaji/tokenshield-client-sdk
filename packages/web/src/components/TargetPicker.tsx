@@ -1,12 +1,25 @@
-import { Check, CircleCheck, Copy, KeyRound, Play, Plus, Trash, X } from 'lucide-react';
+import {
+  Check,
+  CircleCheck,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Play,
+  Plus,
+  Trash,
+  X,
+} from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { canUse, gatewayInfo, notAvailableFor, TOKENSHIELD_KIND } from '@tokenshield/client';
 import type { KeyKind } from '@tokenshield/client';
 
 import { api, asError, isCallKey, wifProviderLabel } from '../api';
 import type { LabKey, LabTargetProfile, WifCloud } from '../api';
+import { useActiveGateway, useGatewayKinds } from '../labContext';
 import { cn } from '../lib/utils';
+import { GatewayKindBadge } from './GatewayKindBadge';
 import {
   Button,
   Card,
@@ -63,6 +76,12 @@ const CLOUD_NAME: Record<WifCloud, string> = { aws: 'AWS', gcp: 'Google Cloud', 
  * screen with two ways to change the same thing and no hint which one mattered.
  * This is the inventory; the bar is the switch. Clicking a row still selects
  * it, because that is what a reader expects a row to do.
+ *
+ * Add gateway asks for the gateway type when the engine knows several. Picking
+ * one fills its usual address and shows how that gateway names models, how to
+ * set up its guardrails for a fair test, and the optional headers it takes.
+ * Workload identity is TokenShield-only, so its options are switched off while
+ * another kind of gateway is selected.
  */
 export function TargetPicker({
   profiles,
@@ -90,7 +109,14 @@ export function TargetPicker({
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileLabel, setProfileLabel] = useState('');
   const [profileUrl, setProfileUrl] = useState('');
+  const [profileKind, setProfileKind] = useState(TOKENSHIELD_KIND);
+  const [profileHeaders, setProfileHeaders] = useState<Record<string, string>>({});
   const [profileError, setProfileError] = useState<Error | null>(null);
+
+  const kinds = useGatewayKinds();
+  const newKind = kinds.find((k) => k.id === profileKind);
+  const active = useActiveGateway();
+  const wifAllowed = canUse(active, 'wif');
 
   const [addingKey, setAddingKey] = useState(false);
   const [keyAliasInput, setKeyAliasInput] = useState('');
@@ -114,9 +140,23 @@ export function TargetPicker({
     setBusy(true);
     setProfileError(null);
     try {
-      const created = await api.addProfile({ label: profileLabel, baseUrl: profileUrl });
+      // Only what was typed: blank optional headers are not sent.
+      const headers = Object.fromEntries(
+        Object.entries(profileHeaders)
+          .map(([name, value]) => [name, value.trim()] as const)
+          .filter(([, value]) => value !== ''),
+      );
+      const created = await api.addProfile({
+        label: profileLabel,
+        baseUrl: profileUrl,
+        // Absent means TokenShield, so a TokenShield gateway is added exactly as before.
+        ...(profileKind !== TOKENSHIELD_KIND ? { kind: profileKind } : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      });
       setProfileLabel('');
       setProfileUrl('');
+      setProfileKind(TOKENSHIELD_KIND);
+      setProfileHeaders({});
       setAddingProfile(false);
       onTargetsChanged();
       onProfile(created.id);
@@ -190,6 +230,24 @@ export function TargetPicker({
   const apiKeys = keys.filter((k) => k.kind === 'api');
   const wifKeys = keys.filter((k) => k.kind === 'wif');
   const otherKeys = keys.filter((k) => !isCallKey(k));
+  const wifBlocked = !wifAllowed && (keyKind === 'wif' || keyKind === 'wif-make');
+
+  /** Picking a type fills its usual address, unless one was already typed. */
+  function pickKind(id: string): void {
+    const before = kinds.find((k) => k.id === profileKind)?.defaultBaseUrl ?? '';
+    const next = kinds.find((k) => k.id === id);
+    if (
+      next?.defaultBaseUrl !== null &&
+      next?.defaultBaseUrl !== undefined &&
+      (profileUrl.trim() === '' || profileUrl === before)
+    ) {
+      setProfileUrl(next.defaultBaseUrl);
+    } else if (profileUrl === before && before !== '') {
+      setProfileUrl('');
+    }
+    setProfileKind(id);
+    setProfileHeaders({});
+  }
 
   return (
     <Card
@@ -217,6 +275,33 @@ export function TargetPicker({
 
           {addingProfile && (
             <div className="mb-3 space-y-3 rounded-md border border-border bg-background/40 p-3 animate-in fade-in-0">
+              {kinds.length > 0 && (
+                <Field label="Gateway type">
+                  <Select value={profileKind} onValueChange={pickKind}>
+                    <SelectTrigger aria-label="Gateway type">
+                      {/* The name only: the line under each name is for the list. */}
+                      <SelectValue>{newKind?.label}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {kinds.map((k) => {
+                        const line = k.description ?? k.baseUrlHint;
+                        return (
+                          <SelectItem key={k.id} value={k.id} textValue={k.label}>
+                            <span className="flex max-w-80 flex-col gap-0.5 py-0.5">
+                              <span className="text-foreground">{k.label}</span>
+                              {line !== null && (
+                                <span className="whitespace-normal text-xs text-muted-foreground">
+                                  {line}
+                                </span>
+                              )}
+                            </span>
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
               <Field label="Label" htmlFor="new-profile-label">
                 <Input
                   id="new-profile-label"
@@ -225,11 +310,15 @@ export function TargetPicker({
                   onChange={(e) => setProfileLabel(e.target.value)}
                 />
               </Field>
-              <Field label="Base URL" htmlFor="new-profile-url">
+              <Field
+                label="Base URL"
+                htmlFor="new-profile-url"
+                hint={newKind?.baseUrlHint ?? undefined}
+              >
                 <Input
                   id="new-profile-url"
                   className="mono"
-                  placeholder="https://gateway.example.com"
+                  placeholder={newKind?.defaultBaseUrl ?? 'https://gateway.example.com'}
                   value={profileUrl}
                   onChange={(e) => setProfileUrl(e.target.value)}
                   onKeyDown={(e) => {
@@ -237,6 +326,63 @@ export function TargetPicker({
                   }}
                 />
               </Field>
+              {/* Always there once a type is known, so picking another one
+                  changes the words, not the shape of the form. */}
+              {newKind !== undefined && (
+                <div className="space-y-1.5 rounded-md border border-border px-3 py-2 text-xs leading-relaxed">
+                  {newKind.modelHint !== null && (
+                    <p>
+                      <span className="text-muted-foreground">Model names: </span>
+                      <span className="text-foreground">{newKind.modelHint}</span>
+                    </p>
+                  )}
+                  {newKind.guardrailNote !== null && (
+                    <p>
+                      <span className="text-muted-foreground">For a fair test: </span>
+                      <span className="text-foreground">{newKind.guardrailNote}</span>
+                    </p>
+                  )}
+                  <p className="text-muted-foreground">
+                    The key goes in a credential, not here.
+                    {newKind.docsUrl !== null && (
+                      <>
+                        {' '}
+                        <a
+                          href={newKind.docsUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-info-foreground underline-offset-4 hover:underline"
+                        >
+                          {newKind.label} docs
+                          <ExternalLink aria-hidden className="size-3" />
+                        </a>
+                      </>
+                    )}
+                  </p>
+                </div>
+              )}
+              {newKind !== undefined && newKind.extraHeaders.length > 0 && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {newKind.extraHeaders.map((h) => (
+                    <Field
+                      key={h.name}
+                      label={`${h.name} (optional)`}
+                      htmlFor={`new-profile-header-${h.name}`}
+                      hint={h.hint !== '' ? h.hint : undefined}
+                    >
+                      <Input
+                        id={`new-profile-header-${h.name}`}
+                        className="mono"
+                        spellCheck={false}
+                        value={profileHeaders[h.name] ?? ''}
+                        onChange={(e) =>
+                          setProfileHeaders((cur) => ({ ...cur, [h.name]: e.target.value }))
+                        }
+                      />
+                    </Field>
+                  ))}
+                </div>
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -256,13 +402,7 @@ export function TargetPicker({
                 onSelect={() => onProfile(p.id)}
                 name={p.label}
                 detail={p.baseUrl}
-                chips={
-                  p.usageLookup === true ? (
-                    <Chip tone="info" title="The engine can read this gateway's usage records">
-                      usage lookup
-                    </Chip>
-                  ) : undefined
-                }
+                chips={<ProfileChips profile={p} />}
                 source={p.source}
                 onRemove={() => void remove('profile', p.id)}
               />
@@ -303,17 +443,26 @@ export function TargetPicker({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="api">API key (cg-ak-)</SelectItem>
-                      <SelectItem value="wif-make">
+                      <SelectItem value="wif-make" disabled={!wifAllowed}>
                         Workload identity: make the token here
+                        {!wifAllowed && ` — ${notAvailableFor(active)}`}
                       </SelectItem>
-                      <SelectItem value="wif">Workload identity: paste a token</SelectItem>
+                      <SelectItem value="wif" disabled={!wifAllowed}>
+                        Workload identity: paste a token
+                        {!wifAllowed && ` — ${notAvailableFor(active)}`}
+                      </SelectItem>
                       <SelectItem value="management">Management key (cg-mk-)</SelectItem>
                       <SelectItem value="admin">Admin key</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
               </div>
-              {keyKind === 'wif-make' ? (
+              {wifBlocked ? (
+                <Notice tone="info" compact title={`Workload identity: ${notAvailableFor(active)}`}>
+                  Only TokenShield signs in with a workload identity. Pick a TokenShield gateway in
+                  the bar above to add one, or add an API key.
+                </Notice>
+              ) : keyKind === 'wif-make' ? (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label="Cloud">
@@ -471,7 +620,7 @@ export function TargetPicker({
                   <TargetRow
                     key={k.alias}
                     active={k.alias === activeKeyAlias}
-                    onSelect={() => onKey(k.alias)}
+                    onSelect={wifAllowed ? () => onKey(k.alias) : undefined}
                     name={k.alias}
                     detail={
                       [
@@ -485,7 +634,16 @@ export function TargetPicker({
                         .filter((x) => x !== null)
                         .join(' · ') || k.masked
                     }
-                    chips={<Chip tone="info">{wifProviderLabel(k.wif?.provider)}</Chip>}
+                    chips={
+                      <>
+                        {!wifAllowed && (
+                          <Chip title="Only TokenShield signs in with a workload identity">
+                            {notAvailableFor(active)}
+                          </Chip>
+                        )}
+                        <Chip tone="info">{wifProviderLabel(k.wif?.provider)}</Chip>
+                      </>
+                    }
                     source={k.source}
                     onRemove={() => void remove('key', k.alias)}
                   />
@@ -557,6 +715,28 @@ export function TargetPicker({
       </p>
       <ErrorNotice error={runError} title="Preflight failed" className="mt-3" />
     </Card>
+  );
+}
+
+/** A gateway row's tags: its type, its extra headers (names only), usage lookup. */
+function ProfileChips({ profile }: { profile: LabTargetProfile }) {
+  const kinds = useGatewayKinds();
+  const info = gatewayInfo(profile, kinds);
+  const headerNames = profile.headerNames ?? [];
+  return (
+    <>
+      <GatewayKindBadge kindId={info.kindId} label={info.kind?.label} />
+      {headerNames.length > 0 && (
+        <Chip title={`Extra headers: ${headerNames.join(', ')}`}>
+          {headerNames.length} {headerNames.length === 1 ? 'header' : 'headers'}
+        </Chip>
+      )}
+      {profile.usageLookup === true && (
+        <Chip tone="info" title="The engine can read this gateway's usage records">
+          usage lookup
+        </Chip>
+      )}
+    </>
   );
 }
 

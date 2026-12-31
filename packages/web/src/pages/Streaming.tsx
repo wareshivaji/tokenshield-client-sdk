@@ -44,7 +44,7 @@ import type { ModelCatalogue } from '../hooks/useModelCatalogue';
 interface StreamingProps {
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  scheme: AuthScheme | undefined;
   onRecorded: () => void;
   catalogue: ModelCatalogue;
 }

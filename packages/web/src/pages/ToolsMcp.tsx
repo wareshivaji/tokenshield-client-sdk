@@ -5,8 +5,11 @@ import { tallyPolicies, TOOL_PRESETS } from '@tokenshield/client';
 import type { McpPolicy, McpTool } from '@tokenshield/client';
 import type { AuthScheme, ModelInfo, ToolTurn } from '@tokenshield/client';
 
+import { canUse, notAvailableFor } from '@tokenshield/client';
+
 import { api, asError } from '../api';
 import type { LabExchange, McpBrowseResult, ToolLoopResult } from '../api';
+import { useActiveGateway, useModelHint } from '../labContext';
 import { ExchangeDetail } from '../components/ExchangeDetail';
 import { PageGuide } from '../components/PageGuide';
 import { cn } from '../lib/utils';
@@ -56,7 +59,7 @@ import type { ModelCatalogue } from '../hooks/useModelCatalogue';
 interface ToolsMcpProps {
   profileId: string;
   keyAlias: string | null;
-  scheme: AuthScheme;
+  scheme: AuthScheme | undefined;
   onRecorded: () => void;
   catalogue: ModelCatalogue;
 }
@@ -75,6 +78,7 @@ type Section = 'tools' | 'mcp';
 export function ToolsMcp(props: ToolsMcpProps) {
   const target = { profileId: props.profileId, keyAlias: props.keyAlias, scheme: props.scheme };
   const [section, setSection] = useState<Section>('tools');
+  const gateway = useActiveGateway();
 
   const models = props.catalogue.models;
   const [model, setModel] = useState('');
@@ -130,7 +134,14 @@ export function ToolsMcp(props: ToolsMcpProps) {
             Use this to see which MCP servers and tools this key may reach, and to run one of those
             tools through the gateway. No model is involved, so nothing here costs tokens.
           </p>
-          <McpCard target={target} onRecorded={props.onRecorded} />
+          {canUse(gateway, 'mcp') ? (
+            <McpCard target={target} onRecorded={props.onRecorded} />
+          ) : (
+            <Notice tone="info" title={notAvailableFor(gateway)}>
+              The lab tests MCP servers through TokenShield only. Tool calling, on the other tab,
+              works on {gateway.label}.
+            </Notice>
+          )}
         </TabsContent>
       </Tabs>
     </div>
@@ -155,7 +166,7 @@ function ToolLoopCard({
   onModel,
   onRecorded,
 }: {
-  target: { profileId: string; keyAlias: string | null; scheme: AuthScheme };
+  target: { profileId: string; keyAlias: string | null; scheme: AuthScheme | undefined };
   models: ModelInfo[];
   model: string;
   onModel: (m: string) => void;
@@ -192,13 +203,15 @@ function ToolLoopCard({
       });
   }
 
+  const modelHint = useModelHint();
+
   return (
     <Card
       title="Tool calling"
       subtitle="The model is offered your functions, asks to call one, the lab answers it, and the model finishes its reply. One answer takes two or three requests."
     >
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Field label="Model">
+        <Field label="Model" hint={modelHint}>
           <Select
             value={model === '' ? undefined : model}
             onValueChange={onModel}
@@ -468,7 +481,7 @@ function McpCard({
   target,
   onRecorded,
 }: {
-  target: { profileId: string; keyAlias: string | null; scheme: AuthScheme };
+  target: { profileId: string; keyAlias: string | null; scheme: AuthScheme | undefined };
   onRecorded: () => void;
 }) {
   const [busy, setBusy] = useState<'browse' | 'aggregate' | null>(null);
@@ -702,7 +715,7 @@ function CallToolCard({
   servers,
   onRecorded,
 }: {
-  target: { profileId: string; keyAlias: string | null; scheme: AuthScheme };
+  target: { profileId: string; keyAlias: string | null; scheme: AuthScheme | undefined };
   servers: McpBrowseResult | null;
   onRecorded: () => void;
 }) {

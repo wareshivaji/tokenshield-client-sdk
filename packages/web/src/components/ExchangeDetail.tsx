@@ -2,11 +2,18 @@ import { Check, Terminal } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { toCurl, unknownFieldsIn } from '@tokenshield/client';
+import {
+  canUse,
+  notAvailableFor,
+  sendClientLabel,
+  toCurl,
+  unknownFieldsIn,
+} from '@tokenshield/client';
 import type { BudgetScope } from '@tokenshield/client';
 
 import { credentialLabel } from '../api';
 import type { LabExchange } from '../api';
+import { useGateway } from '../labContext';
 import { cn } from '../lib/utils';
 import { UsageRecord } from './UsageRecord';
 import {
@@ -62,11 +69,15 @@ function isSignalHeader(name: string): boolean {
 function HeaderTable({
   headers,
   highlight,
+  alsoHighlight = [],
 }: {
   headers: Record<string, string>;
   highlight: boolean;
+  /** Another kind of gateway's own headers, named by its kind. */
+  alsoHighlight?: readonly string[];
 }) {
   const entries = Object.entries(headers).sort(([a], [b]) => a.localeCompare(b));
+  const extra = new Set(alsoHighlight.map((h) => h.toLowerCase()));
   if (entries.length === 0) {
     return <p className="text-xs text-muted-foreground">No headers.</p>;
   }
@@ -75,7 +86,7 @@ function HeaderTable({
       <Table className="mono table-fixed text-xs">
         <TableBody>
           {entries.map(([name, value]) => {
-            const isSignal = highlight && isSignalHeader(name);
+            const isSignal = highlight && (isSignalHeader(name) || extra.has(name.toLowerCase()));
             return (
               <TableRow key={name} className={cn(isSignal && 'bg-info/40 hover:bg-info/60')}>
                 <TableCell
@@ -344,6 +355,11 @@ function Overview({ exchange }: { exchange: LabExchange }) {
   const signal = (exchange.gateway ?? {}) as Record<string, unknown>;
   const signalRows = signalEntries(signal);
   const budget = isRecord(signal['budget']) ? signal['budget'] : null;
+  // What another kind of gateway said about the call: its own response headers
+  // (call id, cost, guardrails applied) and OpenRouter's cost.
+  const facts = (exchange.gatewayFacts ?? []).filter(
+    (f) => typeof f.name === 'string' && f.name !== '',
+  );
 
   const classification: Array<readonly [string, ReactNode]> = [
     ['Envelope', exchange.verdict.envelope],
@@ -429,6 +445,15 @@ function Overview({ exchange }: { exchange: LabExchange }) {
         )}
       </section>
 
+      {facts.length > 0 && (
+        <section>
+          <SectionTitle>Gateway facts</SectionTitle>
+          <div className="rounded-md border border-border bg-background/40 p-3">
+            <KeyValueList entries={facts.map((f) => [f.name, display(f.value)] as const)} />
+          </div>
+        </section>
+      )}
+
       {budget !== null && Object.keys(budget).length > 0 && (
         <section>
           <SectionTitle>Budgets</SectionTitle>
@@ -450,6 +475,11 @@ export function ExchangeDetail({
   const res = exchange.response;
   const stray = unknownFieldsIn(exchange.surface, exchange.request.body);
   const streamed = res?.chunks !== undefined && res.chunks.length > 0;
+  const gateway = useGateway(exchange.profileId);
+  const sentWith =
+    exchange.client !== undefined && exchange.client !== 'raw'
+      ? `${sendClientLabel(exchange.client)}${exchange.clientVersion ? ` ${exchange.clientVersion}` : ''}`
+      : null;
 
   return (
     <div
@@ -476,6 +506,7 @@ export function ExchangeDetail({
             />
           )}
           <Stat label="Auth header" value={exchange.authScheme} />
+          {sentWith !== null && <Stat label="Sent with" mono={false} value={sentWith} />}
         </div>
         <CurlButton exchange={exchange} />
       </div>
@@ -547,7 +578,11 @@ export function ExchangeDetail({
             >
               Headers
             </SectionTitle>
-            <HeaderTable headers={res?.headers ?? {}} highlight />
+            <HeaderTable
+              headers={res?.headers ?? {}}
+              highlight
+              alsoHighlight={gateway.isTokenShield ? [] : (gateway.kind?.responseHeaders ?? [])}
+            />
           </section>
           {streamed && (
             <p className="text-xs text-muted-foreground">
@@ -573,7 +608,14 @@ export function ExchangeDetail({
         {/* Kept mounted: a lookup can take seconds, and its result should
             survive a look at the Request tab and back. */}
         <TabsContent value="usage" forceMount className="pt-2 data-[state=inactive]:hidden">
-          <UsageRecord exchange={exchange} />
+          {canUse(gateway, 'usageLookup') ? (
+            <UsageRecord exchange={exchange} />
+          ) : (
+            <Notice tone="info" compact title={notAvailableFor(gateway)}>
+              Only TokenShield keeps a usage record the lab can look up. What {gateway.label} said
+              about this call is under Gateway facts on the Overview tab.
+            </Notice>
+          )}
         </TabsContent>
       </Tabs>
     </div>
